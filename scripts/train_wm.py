@@ -177,6 +177,17 @@ def args_():
                         "on the true footprints of cars that cannot react, in both rollouts (with gradients)")
     p.add_argument("--inv_z", choices=["sample", "mean"], default="sample",
                    help="latent in the two rollouts: prior samples with shared noise (v2) or the prior mean (v1)")
+    p.add_argument("--dp_joint", action="store_true",
+                   help="train WITH a diffusion prior (models/diffusion_prior.py, vdm schedule): the ELBO's KL becomes "
+                        "the diffusion bound CE(q, p) - H(q); z-dropout steps use diffusion-prior samples. --anchor_prior "
+                        "then has no effect (the Gaussian prior head is unused); use --dp_post_anchor")
+    p.add_argument("--dp_width", type=int, default=128)
+    p.add_argument("--dp_blocks", type=int, default=4)
+    p.add_argument("--dp_post_anchor", type=float, default=1e-6,
+                   help="--dp_joint: weight of KL(q || N(0, I)) (latent-scale anchor in place of --anchor_prior)")
+    p.add_argument("--dp_train_steps", type=int, default=8, help="--dp_joint: DDIM steps for z-dropout samples")
+    p.add_argument("--dp_sample_steps", type=int, default=25, help="--dp_joint: DDIM steps at evaluation")
+    p.add_argument("--dp_clip", type=float, default=20.0, help="--dp_joint: clamp of the predicted z during sampling")
     p.add_argument("--pf_weight", type=float, default=0.0,
                    help="pushforward loss weight (WorldModel.pushforward_loss; 0 = off): k steps on the model's own "
                         "prior samples without gradient, then an ELBO step against the real next frame")
@@ -207,6 +218,10 @@ def args_():
         p.error("--inv_weight does not support --reencode")
     if a.ss_steps > 0 and (a.arch != "dino" or a.teacher_forcing):
         p.error("--ss_steps needs --arch dino --no-teacher_forcing")
+    if a.dp_joint and (a.arch != "gru" or a.deterministic or a.reencode or a.residual or a.z_global or a.z_seq
+                       or a.fixed_prior or a.pf_weight > 0):
+        p.error("--dp_joint: spatial-latent stochastic gru model only (no reencode/residual/z_global/z_seq/fixed_prior/"
+                "pushforward)")
     if a.pf_weight > 0:
         if a.arch != "gru" or a.deterministic or a.reencode or a.residual or a.z_global or a.z_seq:
             p.error("--pf_weight: spatial-latent stochastic gru model without reencode/residual/z_global/z_seq only")
@@ -460,7 +475,11 @@ def main():
                       fixed_prior=a.fixed_prior, z_seq=a.z_seq, arch=a.arch, dino=a.dino, hist=a.hist,
                       pred_width=a.pred_width, pred_depth=a.pred_depth, pred_heads=a.pred_heads,
                       teacher_forcing=a.teacher_forcing, pix_weight=a.pix_weight, feat_weight=a.feat_weight,
-                      dino_size=a.dino_size, dino_ft=a.dino_ft)
+                      dino_size=a.dino_size, dino_ft=a.dino_ft,
+                      diffusion_prior=(dict(z_ch=a.z_ch, h_ch=256, width=a.dp_width, n_blocks=a.dp_blocks,
+                                            schedule="vdm", sample_steps=a.dp_sample_steps, clip_x0=a.dp_clip)
+                                       if a.dp_joint else None),
+                      dp_joint=a.dp_joint, dp_post_anchor=a.dp_post_anchor, dp_train_steps=a.dp_train_steps)
     if a.arch == "dino":
         from roundabout_wm.models.dino_wm import hidden_size
         wm_cfg.hidden = hidden_size(a.dino, a.hist, a.dino_size)
