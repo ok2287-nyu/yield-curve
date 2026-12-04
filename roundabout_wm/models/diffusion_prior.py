@@ -19,6 +19,17 @@ noise" (yield_starts --flip) keep their meaning: prior_sample(h, eps) for the Ga
 diffusion prior it is DDIM(h, x_T = eps).
 
 Latents are standardised per channel with the posterior samples' mean / std (buffers set once by set_norm).
+
+Two schedules:
+    "cosine"  discrete t = 1..T, alpha_bar from Nichol & Dhariwal's cosine; the frozen prior (train_dprior.py)
+    "vdm"     continuous u in [0, 1], linear log-SNR gamma(u) = gamma_min + (gamma_max - gamma_min) u,
+              alpha^2 = sigmoid(-gamma), sigma^2 = sigmoid(gamma) (Kingma et al., Variational Diffusion Models,
+              2021). Used for JOINT training with the world model (WMConfig.dp_joint), because it gives a bound in
+              nats with a constant weight:
+                  CE(q, p) = E_q[-log p(z | h)] <= 1/2 (gamma_max - gamma_min) E_u,eps ||eps - eps_hat(z_u, u, h)||^2
+                                                   + KL(q(z_1 | z) || N(0, I)) + reconstruction constant
+              and KL(q || p) = CE(q, p) - H(q) replaces the Gaussian KL in the ELBO (LSGM's formulation).
+              No standardisation (z_mean 0, z_std 1): the latent's scale is the model's own.
 """
 from __future__ import annotations
 
@@ -39,6 +50,9 @@ class DPConfig:
     T: int = 1000                  # training timesteps
     sample_steps: int = 25         # DDIM steps at sampling time
     clip_x0: float = 6.0           # clamp of the predicted standardised x0 during sampling (|z| in std units)
+    schedule: str = "cosine"       # "cosine" (discrete, frozen prior) or "vdm" (continuous, joint training)
+    gamma_min: float = -13.3       # vdm: log-SNR range (Kingma et al. 2021 defaults)
+    gamma_max: float = 5.0
 
     def to_dict(self):
         return asdict(self)
@@ -94,6 +108,8 @@ class DiffusionPrior(nn.Module):
         self.out = nn.Sequential(_gn(W), nn.SiLU(), nn.Conv2d(W, cfg.z_ch, 3, padding=1))
         nn.init.zeros_(self.out[-1].weight)
         nn.init.zeros_(self.out[-1].bias)
+        if cfg.schedule not in ("cosine", "vdm"):
+            raise ValueError(f"schedule must be 'cosine' or 'vdm', got {cfg.schedule}")
         self.register_buffer("alpha_bar", cosine_alpha_bar(cfg.T), persistent=False)
         self.register_buffer("z_mean", torch.zeros(cfg.z_ch))
         self.register_buffer("z_std", torch.ones(cfg.z_ch))
@@ -121,10 +137,42 @@ class DiffusionPrior(nn.Module):
             x = b(x, e)
         return self.out(x)
 
+    # ---- vdm schedule -------------------------------------------------------------------------------------------------
+    def gamma(self, u):
+        return self.cfg.gamma_min + (self.cfg.gamma_max - self.cfg.gamma_min) * u
+
+    def ab_vdm(self, u):
+        """alpha^2 = sigmoid(-gamma(u))."""
+        return torch.sigmoid(-self.gamma(u))
+
+    def ce_bound(self, z, h):
+        """Upper bound on -log p(z | h), in nats, per sample (B,), summed over all latent elements (vdm schedule).
+        One u ~ U(0, 1) per sample. Differentiable in z (posterior), h and the network."""
+        c = self.cfg
+        if c.schedule != "vdm":
+            raise ValueError("ce_bound needs schedule='vdm'")
+        with torch.autocast(device_type=z.device.type, enabled=False):
+            x = z.float()
+            B, D = x.shape[0], x[0].numel()
+            u = torch.rand(B, device=x.device)
+            g = self.gamma(u)[:, None, None, None]
+            a, sg = torch.sigmoid(-g).sqrt(), torch.sigmoid(g).sqrt()
+            eps = torch.randn_like(x)
+            e_hat = self.eps_hat(a * x + sg * eps, u * c.T, h.float())
+            diff = 0.5 * (c.gamma_max - c.gamma_min) * ((eps - e_hat) ** 2).flatten(1).sum(1)
+            a1 = torch.sigmoid(torch.tensor(-c.gamma_max, device=x.device))           # alpha_1^2
+            s1 = 1 - a1                                                                # sigma_1^2
+            prior = 0.5 * (s1 + a1 * x ** 2 - 1 - s1.log()).flatten(1).sum(1)
+            recon = D * (0.5 * (math.log(2 * math.pi) + c.gamma_min) + 0.5)            # E[-log N(z; z_0/a_0, ...)]
+            return diff + prior + recon
+
     # ---- training ---------------------------------------------------------------------------------------------------
     def loss(self, z0, h, t=None):
         """Denoising loss E_t,eps || eps - eps_hat(sqrt(ab) x0 + sqrt(1 - ab) eps, t, h) ||^2 (mean over elements).
-        z0 posterior samples (B, z_ch, 8, 8); h the world model's state they were drawn at (detached)."""
+        z0 posterior samples (B, z_ch, 8, 8); h the world model's state they were drawn at (detached).
+        Cosine schedule only (the frozen prior); joint training uses ce_bound."""
+        if self.cfg.schedule != "cosine":
+            raise ValueError("loss() is the cosine-schedule objective; use ce_bound for vdm")
         x0 = self._norm(z0)
         B = x0.shape[0]
         if t is None:
@@ -140,17 +188,26 @@ class DiffusionPrior(nn.Module):
         S = steps or self.cfg.sample_steps
         return torch.linspace(self.cfg.T, 1, S).round().long().unique_consecutive()
 
+    def _grid(self, steps):
+        """[(alpha_bar, embedding time)] from the noisiest to the cleanest sampling step, and the final alpha_bar."""
+        if self.cfg.schedule == "cosine":
+            ts = self.timesteps(steps).tolist()
+            return [(self.alpha_bar[t], float(t)) for t in ts], self.alpha_bar.new_tensor(1.0)
+        S = steps or self.cfg.sample_steps
+        us = torch.linspace(1.0, 0.0, S + 1, device=self.alpha_bar.device)
+        return [(self.ab_vdm(u), float(u) * self.cfg.T) for u in us[:-1]], self.ab_vdm(us[-1])
+
     @torch.no_grad()
     def sample(self, h, eps, steps: int | None = None):
         """DDIM, eta = 0: x_T = eps (B, z_ch, 8, 8) standard normal -> z. Deterministic given (h, eps)."""
-        x = eps.float()
-        ts = self.timesteps(steps).tolist()
-        for j, t in enumerate(ts):
-            ab = self.alpha_bar[t]
-            tt = torch.full((x.shape[0],), t, device=x.device, dtype=torch.long)
-            e = self.eps_hat(x, tt, h)
-            x0 = ((x - (1 - ab).sqrt() * e) / ab.sqrt()).clamp(-self.cfg.clip_x0, self.cfg.clip_x0)
-            ab_next = self.alpha_bar[ts[j + 1]] if j + 1 < len(ts) else self.alpha_bar.new_tensor(1.0)
-            e = (x - ab.sqrt() * x0) / (1 - ab).sqrt()                 # noise consistent with the clamped x0
-            x = ab_next.sqrt() * x0 + (1 - ab_next).sqrt() * e
-        return self._denorm(x).to(h.dtype)
+        with torch.autocast(device_type=eps.device.type, enabled=False):
+            x = eps.float()
+            grid, ab_end = self._grid(steps)
+            for j, (ab, t) in enumerate(grid):
+                tt = torch.full((x.shape[0],), t, device=x.device)
+                e = self.eps_hat(x, tt, h.float())
+                x0 = ((x - (1 - ab).sqrt() * e) / ab.sqrt()).clamp(-self.cfg.clip_x0, self.cfg.clip_x0)
+                ab_next = grid[j + 1][0] if j + 1 < len(grid) else ab_end
+                e = (x - ab.sqrt() * x0) / (1 - ab).sqrt()             # noise consistent with the clamped x0
+                x = ab_next.sqrt() * x0 + (1 - ab_next).sqrt() * e
+            return self._denorm(x).to(h.dtype)

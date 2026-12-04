@@ -41,6 +41,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -91,6 +93,13 @@ class WMConfig:
                                 # and prior_sample() draws z by DDIM from it instead of mu_p + sigma_p * eps. Training
                                 # (train_wm.py) still uses the Gaussian head; the diffusion prior is trained on a
                                 # frozen model by scripts/train_dprior.py, which writes the combined checkpoint
+    dp_joint: bool = False      # JOINT training with the diffusion prior (needs diffusion_prior with schedule "vdm"):
+                                # the ELBO's KL(q || p) = CE(q, p) - H(q) with CE the diffusion bound
+                                # (DiffusionPrior.ce_bound), and z-dropout steps use diffusion-prior samples. The
+                                # Gaussian prior head is then unused (no gradient); sigma_p analyses do not apply
+    dp_post_anchor: float = 0.0  # dp_joint: weight of KL(q || N(0, I)), the latent-scale anchor that replaces
+                                # anchor_prior (which regularised the Gaussian prior head)
+    dp_train_steps: int = 8     # dp_joint: DDIM steps for the z-dropout prior samples during training
     # ---- arch="dino": DINO-WM-style model (models/dino_wm.py); the fields below are unused by arch="gru" ----------
     arch: str = "gru"           # "gru" = this file's ConvGRU model; "dino" = frozen DINOv2 + ViT predictor, no GRU
     dino: str = "dinov2_vits14"  # frozen backbone ("stub" = random frozen patch embedding, for tests)
@@ -245,6 +254,8 @@ class WorldModel(nn.Module):
                 raise ValueError("diffusion_prior: spatial learned-prior model only")
             from .diffusion_prior import DiffusionPrior, DPConfig
             self.dprior = DiffusionPrior(DPConfig(**cfg.diffusion_prior))
+        if cfg.dp_joint and (self.dprior is None or self.dprior.cfg.schedule != "vdm"):
+            raise ValueError("dp_joint needs diffusion_prior with schedule 'vdm'")
 
     # ---- pieces -------------------------------------------------------------------------------------------------
     def encode(self, frames):
@@ -410,18 +421,29 @@ class WorldModel(nn.Module):
             mu_p, lv_p = self.prior_params(h)
             if use_post:
                 mu_q, lv_q = self.posterior(torch.cat([h, e[:, i + 1]], 1))
-                kls.append(gauss_kl(mu_q, lv_q, mu_p, lv_p))
-                if cfg.anchor_prior > 0:
-                    anchors.append(gauss_kl(mu_p, lv_p, torch.zeros_like(mu_p), torch.zeros_like(lv_p)))
+                if cfg.dp_joint:                    # KL(q || p_diffusion) = CE bound - H(q), per sample, in nats
+                    z_q = self._sample(mu_q, lv_q)
+                    ent = 0.5 * (math.log(2 * math.pi * math.e) + lv_q.float()).flatten(1).sum(1)
+                    kls.append(self.dprior.ce_bound(z_q, h) - ent)
+                    if cfg.dp_post_anchor > 0:
+                        anchors.append(gauss_kl(mu_q, lv_q, torch.zeros_like(mu_q), torch.zeros_like(lv_q)))
+                else:
+                    kls.append(gauss_kl(mu_q, lv_q, mu_p, lv_p))
+                    if cfg.anchor_prior > 0:
+                        anchors.append(gauss_kl(mu_p, lv_p, torch.zeros_like(mu_p), torch.zeros_like(lv_p)))
                 with torch.no_grad():
                     lat.append(torch.stack([
                         lv_q.float().mean(), lv_p.float().mean(),
                         ((mu_q - mu_p).abs() / (0.5 * lv_p).exp()).float().mean(),
                         mu_q.float().abs().mean(), mu_p.float().abs().mean(),
                         mu_q.float().std(0).mean() if B > 1 else mu_q.new_zeros((), dtype=torch.float32)]))
-                z_q = self._sample(mu_q, lv_q)
+                if not cfg.dp_joint:
+                    z_q = self._sample(mu_q, lv_q)
             if z_source == "mix":
-                z_p = self._sample(mu_p, lv_p, detach=cfg.prior_sg)
+                if cfg.dp_joint:                    # the diffusion prior's own samples (no gradient, few DDIM steps)
+                    z_p = self.dprior.sample(h.detach(), torch.randn_like(mu_p), steps=cfg.dp_train_steps)
+                else:
+                    z_p = self._sample(mu_p, lv_p, detach=cfg.prior_sg)
                 use_prior = ((torch.rand(B, device=h.device) < cfg.p_zdrop) | open_loop)
                 use_prior = use_prior.view(B, *([1] * (z_p.dim() - 1)))
                 z = torch.where(use_prior, z_p, z_q)
@@ -475,7 +497,7 @@ class WorldModel(nn.Module):
         kl = out["kl"].mean() if out["kl"] is not None else torch.zeros((), device=mse_t.device)
         loss = mse_t.mean() + mse_warm + (self.cfg.beta if beta is None else beta) * kl
         anchor = out["kl_anchor"].mean() if out.get("kl_anchor") is not None else torch.zeros((), device=mse_t.device)
-        loss = loss + self.cfg.anchor_prior * anchor
+        loss = loss + (self.cfg.dp_post_anchor if self.cfg.dp_joint else self.cfg.anchor_prior) * anchor
         ls = out["latent_stats"]
         names = ("post_logvar", "prior_logvar", "mean_gap", "post_mu_abs", "prior_mu_abs", "post_mu_spread")
         lat = {k: (ls[i].item() if ls is not None else 0.0) for i, k in enumerate(names)}
@@ -500,8 +522,8 @@ class WorldModel(nn.Module):
         Only for the spatial-latent ConvGRU model without reencode / residual / z_global / z_seq.
         Returns (loss, logs): loss = mean_t MSE + beta * mean_t KL + anchor_prior * mean_t KL(prior || N(0, I))."""
         cfg, n = self.cfg, self.cfg.n_cond
-        if cfg.deterministic or cfg.z_seq or cfg.z_global or cfg.reencode or cfg.residual:
-            raise ValueError("pushforward_loss: spatial-latent stochastic model without reencode/residual only")
+        if cfg.deterministic or cfg.z_seq or cfg.z_global or cfg.reencode or cfg.residual or cfg.dp_joint:
+            raise ValueError("pushforward_loss: spatial-latent stochastic model without reencode/residual/dp_joint")
         if not 1 <= k <= n_pred - length:
             raise ValueError(f"pushforward_loss: need 1 <= k <= n_pred - length, got k {k}, n_pred {n_pred}, "
                              f"length {length}")
@@ -531,7 +553,7 @@ class WorldModel(nn.Module):
         return loss, {"pf": loss.item(), "pf_mse": mse.item(), "pf_kl": kl.item(), "pf_k": float(k)}
 
     # ---- stage 2 initialisation ----------------------------------------------------------------------------------
-    FRESH = ("prior.", "posterior.", "P_z.", "fut.")
+    FRESH = ("prior.", "posterior.", "P_z.", "fut.", "dprior.")
 
     def load_warm_start(self, state_dict, pz_init_scale: float = 0.0):
         """Copy a (deterministic) stage-1 model into this one, except the prior, posterior and P_z, which start
@@ -579,7 +601,8 @@ class WorldModel(nn.Module):
 def param_counts(model: WorldModel) -> dict:
     count = lambda m: sum(p.numel() for p in m.parameters())
     parts = {k: count(getattr(model, k)) for k in ("encoder", "P_e", "P_z", "A", "embed", "pred", "head", "prior",
-                                                    "posterior", "dec") if hasattr(model, k)}
+                                                    "posterior", "dec", "dprior")
+             if getattr(model, k, None) is not None}
     parts["trainable"] = sum(p.numel() for p in model.parameters() if p.requires_grad)
     parts["total"] = count(model)
     return parts
