@@ -4,6 +4,8 @@
 # the control ab_inv4_01. Then the same evaluations as dp_train.sbatch, v4 vs the joint model.
 #   sbatch scripts/hpc/dpj_train.sbatch
 #   sbatch --export=ALL,SKIP_TRAIN=1 scripts/hpc/dpj_train.sbatch     # evaluate an existing run
+#   + look-ahead posterior (next 10 frames after the target, ego-motion-free):
+#   sbatch --export=ALL,RUN=ab_inv4_dpj_la10,DP_ARGS="--post_lookahead 10" --job-name=dpj_la10 scripts/hpc/dpj_train.sbatch
 # Optional: RUN (default ab_inv4_dpj), REF (default ab_inv4_01), DP_ARGS (extra flags, e.g. "--dp_post_anchor 1e-5").
 # --anchor_prior from the recipe is kept in args.json but has no effect with --dp_joint (--dp_post_anchor replaces it).
 #SBATCH --job-name=dpj_train

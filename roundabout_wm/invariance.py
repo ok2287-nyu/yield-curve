@@ -221,7 +221,7 @@ def _abduct(model, h, actions, speeds, e_fut, n, H, prev):
         if model.cfg.deterministic:
             z = model.zero_z(h.shape[0], h.device)
         else:
-            mu, lv = model.posterior(torch.cat([h, e_fut[:, k]], 1))
+            mu, lv = model.post_params(h, e_fut[:, k])
             z = (mu + (0.5 * lv).exp() * torch.randn_like(mu)).detach()
         h, g = model.rollout_step(h, z, actions[:, i], speeds[:, i], None, prev)
         zs.append(z)

@@ -73,7 +73,7 @@ def track(m, b, n, T, drive):
             frame = imgs[:, i] if k == 0 else torch.cat([imgs[:, i, :GREEN], prev.to(imgs.dtype),
                                                          imgs[:, i, GREEN + 1:]], 1)
         mu_p, lv_p = m.prior_params(h)
-        mu_q, lv_q = m.posterior(torch.cat([h, e[:, i + 1]], 1))
+        mu_q, lv_q = m.post_params(h, e[:, i + 1])
         cars = None if m.cfg.z_global else car_cells(imgs[:, i + 1, GREEN:GREEN + 1], mu_q.shape)
         out.append((pair_stats(mu_q, lv_q, mu_p, lv_p), cars))
         z = m._sample(mu_q, lv_q) if drive == "post" else m.prior_sample(h, torch.randn_like(mu_p))

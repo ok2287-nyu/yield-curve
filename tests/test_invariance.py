@@ -331,3 +331,18 @@ def test_train_wm_smoke_with_pushforward_on_the_v4_recipe():
                           "--run", "x", "--runs_dir", run, "--pf_weight", "1", "--pf_k_max", "20"],
                          capture_output=True, text=True)
     assert bad.returncode != 0 and "pf_k_max" in bad.stderr
+
+
+def test_train_wm_smoke_v4_recipe_with_joint_diffusion_prior_and_lookahead():
+    """The planned run: v4 (invariance, truth target) + --dp_joint + --post_lookahead; the invariance loss's
+    abduction goes through post_params (zero look-ahead summary)."""
+    S = _setup()
+    run = os.path.join(S["root"], "runs")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "train_wm.py"), "--cache", S["cache"],
+                        "--run", "inv4_dpj_la", "--runs_dir", run, "--steps", "3", "--batch", "4", "--workers", "0",
+                        "--val_every", "1000", "--val_batches", "1", "--beta", "1e-4", "--anchor_prior", "1e-6",
+                        "--inv_weight", "0.1", "--inv_masks", S["inv"], "--inv_target", "truth",
+                        "--dp_joint", "--dp_width", "32", "--dp_blocks", "1", "--dp_train_steps", "2",
+                        "--dp_sample_steps", "3", "--post_lookahead", "3"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]

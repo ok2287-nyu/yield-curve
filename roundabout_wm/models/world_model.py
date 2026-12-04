@@ -100,6 +100,14 @@ class WMConfig:
     dp_post_anchor: float = 0.0  # dp_joint: weight of KL(q || N(0, I)), the latent-scale anchor that replaces
                                 # anchor_prior (which regularised the Gaussian prior head)
     dp_train_steps: int = 8     # dp_joint: DDIM steps for the z-dropout prior samples during training
+    post_lookahead: int = 0     # > 0: the posterior at step i also reads frames i+2 .. i+1+K (K = this), as an
+                                # EGO-MOTION-FREE summary: each future frame's road users (green) warped into the pose
+                                # of frame i+1 (the logged ego poses, batch["ego_state"]), stacked as K channels (one per
+                                # time offset) into a small conv encoder `look_enc` -> C x 8 x 8. So z can carry what
+                                # other road users are about to do (a car about to start), which the next frame alone
+                                # cannot show, without seeing the ego's own future motion (ego-centric frames shift
+                                # with the ego; warping removes that). Without ego_state (evaluation code that runs the
+                                # posterior), the summary is zeros
     # ---- arch="dino": DINO-WM-style model (models/dino_wm.py); the fields below are unused by arch="gru" ----------
     arch: str = "gru"           # "gru" = this file's ConvGRU model; "dino" = frozen DINOv2 + ViT predictor, no GRU
     dino: str = "dinov2_vits14"  # frozen backbone ("stub" = random frozen patch embedding, for tests)
@@ -248,6 +256,16 @@ class WorldModel(nn.Module):
             nn.ConvTranspose2d(C, 128, 4, 2, 1), nn.GroupNorm(8, 128), nn.LeakyReLU(0.2), StickyDropout2d(p),
             nn.ConvTranspose2d(128, 64, 4, 2, 1), nn.GroupNorm(8, 64), nn.LeakyReLU(0.2),
             nn.ConvTranspose2d(64, 1, 4, 2, 1))
+        self.look_enc = None
+        if cfg.post_lookahead:
+            if cfg.deterministic or cfg.z_global or cfg.z_seq or cfg.reencode or cfg.residual:
+                raise ValueError("post_lookahead: spatial-latent stochastic model without reencode/residual only")
+            K = cfg.post_lookahead
+            self.look_enc = nn.Sequential(                                          # K x 64 x 64 -> C x 8 x 8
+                nn.Conv2d(K, 64, 4, 2, 1), nn.GroupNorm(8, 64), nn.LeakyReLU(0.2),
+                nn.Conv2d(64, 128, 4, 2, 1), nn.GroupNorm(8, 128), nn.LeakyReLU(0.2),
+                nn.Conv2d(128, C, 4, 2, 1))
+            self.posterior = GaussHead(3 * C, C, Z, cfg.logvar_min, cfg.logvar_max)
         self.dprior = None
         if cfg.diffusion_prior:
             if cfg.deterministic or cfg.z_global or cfg.z_seq or cfg.fixed_prior:
@@ -298,6 +316,42 @@ class WorldModel(nn.Module):
             return z, torch.zeros_like(z)
         return self.prior(h)
 
+    def post_params(self, h, e_next, look=None):
+        """q(z | h, encoded next frame[, look-ahead summary]). For a post_lookahead model without a summary (code
+        that has no ego poses) the summary is zeros."""
+        x = torch.cat([h, e_next], 1)
+        if self.look_enc is not None:
+            x = torch.cat([x, look if look is not None else torch.zeros_like(h)], 1)
+        return self.posterior(x)
+
+    def lookahead(self, images, ego_state, n_pred):
+        """Look-ahead summaries for steps k = 0 .. n_pred-1 (target frame i+1 = n_cond + k): (B, n_pred, C, 8, 8)."""
+        x = self.lookahead_frames(images, ego_state, n_pred, self.cfg.post_lookahead)
+        return self.look_enc(x.flatten(0, 1).float()).unflatten(0, x.shape[:2])
+
+    def lookahead_frames(self, images, ego_state, n_pred, K):
+        """(B, n_pred, K, 64, 64): for step k (target frame i+1 = n_cond + k), frames i+2 .. i+1+K with their green
+        channel warped into frame i+1's pose (world-static road users then sit exactly where they are in frame i+1);
+        offsets past the window are zeros."""
+        from ..wm_eval import warp_previous
+        from ..config import RenderConfig
+        n, rc = self.cfg.n_cond, RenderConfig()
+        B, L = images.shape[:2]
+        pose = ego_state[..., :3]
+        stacks = []
+        for k in range(n_pred):
+            tgt = n + k                                                         # frame i+1
+            chans = []
+            for d in range(1, K + 1):
+                j = tgt + d
+                if j >= L:
+                    chans.append(images.new_zeros(B, 1, 1, 64, 64))
+                    continue
+                chans.append(warp_previous(images[:, j, GREEN:GREEN + 1], pose[:, j], pose[:, tgt][:, None], rc)
+                             [:, 0].unsqueeze(1).to(images.dtype))
+            stacks.append(torch.cat(chans, 1)[:, :, 0])                         # (B, K, 64, 64)
+        return torch.stack(stacks, 1)
+
     def prior_sample(self, h, eps):
         """A prior sample of z given h from GIVEN standard-normal noise eps (same shape as z): mu_p + sigma_p * eps
         for the Gaussian head; with a diffusion prior attached, the DDIM map eps -> z (deterministic given h, eps).
@@ -340,7 +394,7 @@ class WorldModel(nn.Module):
         return h, hs
 
     # ---- full pass ----------------------------------------------------------------------------------------------
-    def forward(self, images, actions, speeds, n_pred, z_source="mix", z_seq=None, open_loop=None):
+    def forward(self, images, actions, speeds, n_pred, z_source="mix", z_seq=None, open_loop=None, ego_state=None):
         """images  (B, L, 3, 64, 64) in [0, 1]; for z_source "prior"/"given" only the first n_cond are read
         actions (B, L-1, 2) normalised; speeds (B, L, 1) normalised; act[i] moves frame i -> i+1
         z_source "mix"   training: posterior or (prob p_zdrop) prior, per sample and step
@@ -378,6 +432,8 @@ class WorldModel(nn.Module):
         if z_source == "mix" and open_loop is None:  # which sequences are fully open loop (drawn once per sequence)
             open_loop = torch.rand(B, device=h.device) < cfg.p_openloop
         z_fixed = None                              # z_seq: one z for the whole rollout
+        looks = (self.lookahead(images, ego_state, n_pred)
+                 if self.look_enc is not None and use_post and ego_state is not None else None)
         if cfg.z_seq and z_source != "zero":
             mu_p, lv_p = self.prior_params(h)
             if use_post:
@@ -420,7 +476,7 @@ class WorldModel(nn.Module):
                 continue
             mu_p, lv_p = self.prior_params(h)
             if use_post:
-                mu_q, lv_q = self.posterior(torch.cat([h, e[:, i + 1]], 1))
+                mu_q, lv_q = self.post_params(h, e[:, i + 1], looks[:, k] if looks is not None else None)
                 if cfg.dp_joint:                    # KL(q || p_diffusion) = CE bound - H(q), per sample, in nats
                     z_q = self._sample(mu_q, lv_q)
                     ent = 0.5 * (math.log(2 * math.pi * math.e) + lv_q.float()).flatten(1).sum(1)
@@ -490,7 +546,7 @@ class WorldModel(nn.Module):
                 best = torch.stack([start[b] + seq[start[b]:start[b] + reps[b]].argmin() for b in range(B)])
             mse_t = se[best].mean(0)                                          # per rollout step, B rows
         else:
-            out = self(imgs, act, spd, n_pred, z_source="mix")
+            out = self(imgs, act, spd, n_pred, z_source="mix", ego_state=batch.get("ego_state"))
             tgt = imgs[:, n:n + n_pred, GREEN:GREEN + 1]
             mse_t = ((out["green"].float() - tgt) ** 2).mean((0, 2, 3, 4))       # per rollout step
         mse_warm = ((out["green_warm"].float() - imgs[:, :n, GREEN:GREEN + 1]) ** 2).mean()
@@ -522,7 +578,8 @@ class WorldModel(nn.Module):
         Only for the spatial-latent ConvGRU model without reencode / residual / z_global / z_seq.
         Returns (loss, logs): loss = mean_t MSE + beta * mean_t KL + anchor_prior * mean_t KL(prior || N(0, I))."""
         cfg, n = self.cfg, self.cfg.n_cond
-        if cfg.deterministic or cfg.z_seq or cfg.z_global or cfg.reencode or cfg.residual or cfg.dp_joint:
+        if cfg.deterministic or cfg.z_seq or cfg.z_global or cfg.reencode or cfg.residual or cfg.dp_joint \
+                or cfg.post_lookahead:
             raise ValueError("pushforward_loss: spatial-latent stochastic model without reencode/residual/dp_joint")
         if not 1 <= k <= n_pred - length:
             raise ValueError(f"pushforward_loss: need 1 <= k <= n_pred - length, got k {k}, n_pred {n_pred}, "
@@ -553,7 +610,7 @@ class WorldModel(nn.Module):
         return loss, {"pf": loss.item(), "pf_mse": mse.item(), "pf_kl": kl.item(), "pf_k": float(k)}
 
     # ---- stage 2 initialisation ----------------------------------------------------------------------------------
-    FRESH = ("prior.", "posterior.", "P_z.", "fut.", "dprior.")
+    FRESH = ("prior.", "posterior.", "P_z.", "fut.", "dprior.", "look_enc.")
 
     def load_warm_start(self, state_dict, pz_init_scale: float = 0.0):
         """Copy a (deterministic) stage-1 model into this one, except the prior, posterior and P_z, which start

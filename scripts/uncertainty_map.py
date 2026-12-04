@@ -97,7 +97,7 @@ def posterior_track(m, b, n, H):
             frame = imgs[:, i] if k == 0 else torch.cat([imgs[:, i, :GREEN], prev.to(imgs.dtype),
                                                          imgs[:, i, GREEN + 1:]], 1)
         mu_p, lv_p = m.prior_params(h)
-        mu_q, lv_q = m.posterior(torch.cat([h, e[:, i + 1]], 1))
+        mu_q, lv_q = m.post_params(h, e[:, i + 1])
         mu_q, lv_q, mu_p, lv_p = (t.float() for t in (mu_q, lv_q, mu_p, lv_p))
         sig.append((0.5 * lv_p).exp().mean(1))
         kls.append(0.5 * (lv_p - lv_q + (lv_q.exp() + (mu_q - mu_p) ** 2) / lv_p.exp() - 1).sum(1))
