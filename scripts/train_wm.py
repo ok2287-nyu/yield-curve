@@ -181,6 +181,9 @@ def args_():
                    help="train WITH a diffusion prior (models/diffusion_prior.py, vdm schedule): the ELBO's KL becomes "
                         "the diffusion bound CE(q, p) - H(q); z-dropout steps use diffusion-prior samples. --anchor_prior "
                         "then has no effect (the Gaussian prior head is unused); use --dp_post_anchor")
+    p.add_argument("--post_lookahead", type=int, default=0,
+                   help="> 0: the posterior also reads the next K frames after the target, ego-motion-free (their road "
+                        "users warped into the target frame's pose), so z can carry what others are about to do")
     p.add_argument("--dp_width", type=int, default=128)
     p.add_argument("--dp_blocks", type=int, default=4)
     p.add_argument("--dp_post_anchor", type=float, default=1e-6,
@@ -222,6 +225,9 @@ def args_():
                        or a.fixed_prior or a.pf_weight > 0):
         p.error("--dp_joint: spatial-latent stochastic gru model only (no reencode/residual/z_global/z_seq/fixed_prior/"
                 "pushforward)")
+    if a.post_lookahead and (a.arch != "gru" or a.deterministic or a.reencode or a.residual or a.z_global or a.z_seq
+                             or a.pf_weight > 0 or a.post_lookahead > a.n_pred - 1):
+        p.error("--post_lookahead: spatial-latent stochastic gru model, no pushforward, K <= n_pred - 1")
     if a.pf_weight > 0:
         if a.arch != "gru" or a.deterministic or a.reencode or a.residual or a.z_global or a.z_seq:
             p.error("--pf_weight: spatial-latent stochastic gru model without reencode/residual/z_global/z_seq only")
@@ -322,7 +328,8 @@ def validate(model, val_loader, a, dev, cfg, stats):
         act_sw, spd_sw = swap_actions(act, spd, st, n, stats, dt)
         out_sw = model(imgs, act_sw, spd_sw, a.n_pred, z_source="prior")
         # deterministic: there is no posterior and two samples are identical, so reuse `out` (post/gap/kl/spread = 0)
-        post = out if det else model(imgs, act, spd, a.n_pred, z_source="post")
+        look = {"ego_state": b.get("ego_state")} if getattr(model, "look_enc", None) is not None else {}
+        post = out if det else model(imgs, act, spd, a.n_pred, z_source="post", **look)
         torch.manual_seed(4321 + i)                                   # a second, independent prior sample
         out2 = out if det else model(imgs, act, spd, a.n_pred, z_source="prior")
 
@@ -479,7 +486,8 @@ def main():
                       diffusion_prior=(dict(z_ch=a.z_ch, h_ch=256, width=a.dp_width, n_blocks=a.dp_blocks,
                                             schedule="vdm", sample_steps=a.dp_sample_steps, clip_x0=a.dp_clip)
                                        if a.dp_joint else None),
-                      dp_joint=a.dp_joint, dp_post_anchor=a.dp_post_anchor, dp_train_steps=a.dp_train_steps)
+                      dp_joint=a.dp_joint, dp_post_anchor=a.dp_post_anchor, dp_train_steps=a.dp_train_steps,
+                      post_lookahead=a.post_lookahead)
     if a.arch == "dino":
         from roundabout_wm.models.dino_wm import hidden_size
         wm_cfg.hidden = hidden_size(a.dino, a.hist, a.dino_size)

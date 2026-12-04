@@ -98,7 +98,7 @@ def collect(m, b, n_pred, p_prior, gen=None):
     for k in range(n_pred):
         i = n - 1 + k
         mu_p, lv_p = m.prior_params(h)
-        mu_q, lv_q = m.posterior(torch.cat([h, e[:, i + 1]], 1))
+        mu_q, lv_q = m.post_params(h, e[:, i + 1])
         z_q = mu_q + (0.5 * lv_q).exp() * torch.randn(mu_q.shape, generator=gen, device=h.device)
         z_p = mu_p + (0.5 * lv_p).exp() * torch.randn(mu_p.shape, generator=gen, device=h.device)
         Hs.append(h.float()); Zq.append(z_q.float()); Zp.append(z_p.float())

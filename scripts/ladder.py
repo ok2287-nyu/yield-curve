@@ -206,7 +206,7 @@ def scheduled_rollout(m, b, n, T, source):
             src = source(k)
             mu_p, lv_p = m.prior_params(h)
             if src == "post":
-                z = m._sample(*m.posterior(torch.cat([h, e[:, i + 1]], 1)))
+                z = m._sample(*m.post_params(h, e[:, i + 1]))
             elif src == "prior":
                 z = m.prior_sample(h, torch.randn_like(mu_p))            # Gaussian or diffusion prior
             else:
@@ -240,7 +240,7 @@ def rungs(m, b, n, T, k, mix_L=MIX_L):
         if det:
             z = m.zero_z(B * T, imgs.device)
         elif source == "post":
-            z = m._sample(*m.posterior(torch.cat([H, e[:, n:n + T].flatten(0, 1)], 1)))
+            z = m._sample(*m.post_params(H, e[:, n:n + T].flatten(0, 1)))
         else:
             z = m.prior_sample(H, torch.randn_like(m.prior_params(H)[0]))   # Gaussian or diffusion prior
         return m.rollout_step(H, z, a1, s1, fr, prev)[1].float().view(B, T, 64, 64)
