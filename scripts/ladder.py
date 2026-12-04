@@ -242,7 +242,7 @@ def rungs(m, b, n, T, k, mix_L=MIX_L):
         elif source == "post":
             z = m._sample(*m.posterior(torch.cat([H, e[:, n:n + T].flatten(0, 1)], 1)))
         else:
-            z = m._sample(*m.prior_params(H))
+            z = m.prior_sample(H, torch.randn_like(m.prior_params(H)[0]))   # Gaussian or diffusion prior
         return m.rollout_step(H, z, a1, s1, fr, prev)[1].float().view(B, T, 64, 64)
     out["1step_post"] = [one("post")]
     out["1step_prior"] = [one("prior")]
