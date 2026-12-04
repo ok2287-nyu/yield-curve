@@ -156,8 +156,7 @@ def rollout_eps(m, b, n, H, eps):
             if m.cfg.reencode:
                 frame = imgs[:, i] if k == 0 else torch.cat([imgs[:, i, :GREEN], prev.to(imgs.dtype),
                                                              imgs[:, i, GREEN + 1:]], 1)
-            mu, lv = m.prior_params(h)
-            h, prev = m.rollout_step(h, mu + (0.5 * lv).exp() * eps[k], act[:, i], spd[:, i], frame, prev)
+            h, prev = m.rollout_step(h, m.prior_sample(h, eps[k]), act[:, i], spd[:, i], frame, prev)
             out.append(prev[:, 0].float())
     finally:
         m.train(was)
