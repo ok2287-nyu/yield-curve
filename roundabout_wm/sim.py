@@ -141,7 +141,7 @@ class ImaginedDrive:
             z = self.z_episode
         else:
             mu, lv = m.prior_params(self.h)
-            z = mu + (0.5 * lv).exp() * torch.randn(mu.shape, generator=self.gen, device=self.dev)
+            z = m.prior_sample(self.h, torch.randn(mu.shape, generator=self.gen, device=self.dev))
         now = self.history[-1][None].to(self.dev)                                   # current frame (real or imagined)
         self.h, g = m.rollout_step(self.h, z, a_n, v_n, frame=now, prev=now[:, 1:2])
         green = g[0, 0].float().cpu()

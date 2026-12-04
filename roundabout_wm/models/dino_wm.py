@@ -228,6 +228,11 @@ class DinoWM(nn.Module):
         """(B, D, 8, 8) features -> (B, 1, 64, 64) others channel."""
         return torch.sigmoid(self.dec(f))
 
+    def prior_sample(self, h, eps):
+        """mu_p + sigma_p * eps (same interface as WorldModel.prior_sample; no diffusion prior for this model)."""
+        mu, lv = self.prior_params(h)
+        return mu + (0.5 * lv).exp() * eps
+
     def prior_params(self, h):
         f, _ = self._split(h)
         return self.prior(torch.cat([f[:, -1], f[:, -1] - f[:, -2]], 1))

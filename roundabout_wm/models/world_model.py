@@ -87,6 +87,10 @@ class WMConfig:
                                 # --p_openloop then means: this share of sequences uses a prior sample instead
     logvar_min: float = -8.0
     logvar_max: float = 6.0
+    diffusion_prior: dict | None = None  # DPConfig fields: the model then carries `dprior` (models/diffusion_prior.py)
+                                # and prior_sample() draws z by DDIM from it instead of mu_p + sigma_p * eps. Training
+                                # (train_wm.py) still uses the Gaussian head; the diffusion prior is trained on a
+                                # frozen model by scripts/train_dprior.py, which writes the combined checkpoint
     # ---- arch="dino": DINO-WM-style model (models/dino_wm.py); the fields below are unused by arch="gru" ----------
     arch: str = "gru"           # "gru" = this file's ConvGRU model; "dino" = frozen DINOv2 + ViT predictor, no GRU
     dino: str = "dinov2_vits14"  # frozen backbone ("stub" = random frozen patch embedding, for tests)
@@ -235,6 +239,12 @@ class WorldModel(nn.Module):
             nn.ConvTranspose2d(C, 128, 4, 2, 1), nn.GroupNorm(8, 128), nn.LeakyReLU(0.2), StickyDropout2d(p),
             nn.ConvTranspose2d(128, 64, 4, 2, 1), nn.GroupNorm(8, 64), nn.LeakyReLU(0.2),
             nn.ConvTranspose2d(64, 1, 4, 2, 1))
+        self.dprior = None
+        if cfg.diffusion_prior:
+            if cfg.deterministic or cfg.z_global or cfg.z_seq or cfg.fixed_prior:
+                raise ValueError("diffusion_prior: spatial learned-prior model only")
+            from .diffusion_prior import DiffusionPrior, DPConfig
+            self.dprior = DiffusionPrior(DPConfig(**cfg.diffusion_prior))
 
     # ---- pieces -------------------------------------------------------------------------------------------------
     def encode(self, frames):
@@ -276,6 +286,15 @@ class WorldModel(nn.Module):
             z = self.zero_z(h.shape[0], h.device)
             return z, torch.zeros_like(z)
         return self.prior(h)
+
+    def prior_sample(self, h, eps):
+        """A prior sample of z given h from GIVEN standard-normal noise eps (same shape as z): mu_p + sigma_p * eps
+        for the Gaussian head; with a diffusion prior attached, the DDIM map eps -> z (deterministic given h, eps).
+        The single place evaluation code should draw prior latents."""
+        if self.dprior is not None:
+            return self.dprior.sample(h, eps)
+        mu, lv = self.prior_params(h)
+        return mu + (0.5 * lv).exp() * eps
 
     def seq_future_idx(self, n_pred):
         """Indices (into the window) of the real frames the sequence posterior reads: 1/4 .. 4/4 of the horizon."""
@@ -409,7 +428,7 @@ class WorldModel(nn.Module):
             elif z_source == "post":
                 z = z_q
             elif z_source == "prior":
-                z = self._sample(mu_p, lv_p)
+                z = self._sample(mu_p, lv_p) if self.dprior is None else self.prior_sample(h, torch.randn_like(mu_p))
             elif z_source == "given":
                 z = z_seq[k]
             else:

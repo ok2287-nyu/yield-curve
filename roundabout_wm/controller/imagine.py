@@ -105,7 +105,7 @@ def imagine(model, h0, paths, stats, cfg, n_samples=4, n_masks=1, seed=0, prev0=
                     mu, lv = model.prior_params(h)
                     eps = torch.randn((SP,) + tuple(mu.shape[1:]), generator=g, device=dev).repeat(
                         (M,) + (1,) * (mu.dim() - 1))
-                    z = mu if z_mode == "mean" else mu + (0.5 * lv).exp() * eps
+                    z = mu if z_mode == "mean" else model.prior_sample(h, eps)   # Gaussian or diffusion prior
                 h, gr = model.rollout_step(h, z, act_b[:, t], spd_b[:, t:t + 1], prev=prev)
                 prev = gr
                 greens.append(gr[:, 0].float())
