@@ -157,3 +157,25 @@ def test_train_dprior_smoke_and_the_output_loads_in_yield_starts():
                          "--wm", out, "--run", "dp2", "--runs_dir", os.path.join(root, "runs"), "--steps", "1",
                          "--workers", "0"], capture_output=True, text=True, env=env, cwd=root)
     assert r3.returncode != 0 and "already carries a diffusion prior" in (r3.stdout + r3.stderr)
+
+
+def test_every_eval_rollout_draws_prior_latents_through_prior_sample():
+    """Regression (Dec 4): ladder.scheduled_rollout (used by yield_starts --k) and uncertainty_map.dropout_rollouts
+    sampled mu + sigma * eps directly, so a diffusion prior was silently ignored there."""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from ladder import scheduled_rollout
+    from uncertainty_map import dropout_rollouts
+    m = _wm(dict(SMALL))
+    B, n, T = 2, 4, 3
+    b = {"images": torch.rand(B, n + T, 3, 64, 64), "actions": torch.zeros(B, n + T, 2),
+         "speed": torch.zeros(B, n + T, 1)}
+    calls = []
+    orig = m.dprior.sample
+    m.dprior.sample = lambda h, eps, steps=None: calls.append(1) or orig(h, eps, steps)
+    with torch.no_grad():
+        scheduled_rollout(m, b, n, T, lambda s: "prior")
+    assert len(calls) == T, calls
+    calls.clear()
+    with torch.no_grad():
+        dropout_rollouts(m, b, n, T, 2)
+    assert len(calls) == 2 * T, calls

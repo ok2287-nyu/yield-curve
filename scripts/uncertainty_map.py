@@ -165,7 +165,7 @@ def dropout_rollouts(m, b, n, H, M):
                     mu, lv = m.prior_params(h)
                     if eps[k] is None:
                         eps[k] = torch.randn_like(mu)
-                    z = m.zero_z(B, h.device) if m.cfg.deterministic else mu + (0.5 * lv).exp() * eps[k]
+                    z = m.zero_z(B, h.device) if m.cfg.deterministic else m.prior_sample(h, eps[k])
                     h, prev = m.rollout_step(h, z, act[:, i], spd[:, i], frame, prev)
                     gs.append(prev[:, 0].float())
                 outs.append(torch.stack(gs, 1))

@@ -208,7 +208,7 @@ def scheduled_rollout(m, b, n, T, source):
             if src == "post":
                 z = m._sample(*m.posterior(torch.cat([h, e[:, i + 1]], 1)))
             elif src == "prior":
-                z = m._sample(mu_p, lv_p)
+                z = m.prior_sample(h, torch.randn_like(mu_p))            # Gaussian or diffusion prior
             else:
                 z = mu_p
         h, g = m.rollout_step(h, z, act[:, i], spd[:, i], frame, prev)
