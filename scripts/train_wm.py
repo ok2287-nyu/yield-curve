@@ -138,6 +138,8 @@ def args_():
     p.add_argument("--z_ch", type=int, default=8)
     p.add_argument("--z_global", type=int, default=0,
                    help="> 0: PPUU-style 1-D z with this many numbers (e.g. 32) instead of the spatial z_ch x 8 x 8")
+    p.add_argument("--transition", choices=["gru", "sum"], default="gru",
+                   help="Pred: ConvGRU (default) or gate-free sum, h' = GroupNorm(h + f([h, u]))")
     p.add_argument("--residual", action="store_true",
                    help="decoder adds the previous green frame to its logits (PPUU): cars carry over by default")
     p.add_argument("--reencode", action="store_true",
@@ -477,7 +479,7 @@ def main():
 
     wm_cfg = WMConfig(encoder=a.encoder, n_cond=cfg.data.n_cond, z_ch=a.z_ch, dropout=a.dropout,
                       p_zdrop=a.p_zdrop, beta=a.beta, prior_sg=a.prior_sg, deterministic=a.deterministic,
-                      p_openloop=a.p_openloop, residual=a.residual, reencode=a.reencode,
+                      p_openloop=a.p_openloop, transition=a.transition, residual=a.residual, reencode=a.reencode,
                       anchor_prior=a.anchor_prior, z_global=a.z_global, best_of=a.best_of,
                       fixed_prior=a.fixed_prior, z_seq=a.z_seq, arch=a.arch, dino=a.dino, hist=a.hist,
                       pred_width=a.pred_width, pred_depth=a.pred_depth, pred_heads=a.pred_heads,
