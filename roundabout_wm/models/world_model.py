@@ -73,6 +73,7 @@ class WMConfig:
     beta: float = 1e-6          # KL weight, relative to a per-pixel MEAN squared error
     prior_sg: bool = True       # stop-gradient on prior samples during z-dropout training
     deterministic: bool = False  # stage 1: z = 0 always, no prior/posterior, no KL
+    transition: str = "gru"     # Pred: "gru" (ConvGRU, default) or "sum" (gate-free: h' = GroupNorm(h + f([h, u])))
     residual: bool = False      # PPUU-style: each decoded green frame = sigmoid(Dec(h) + previous green frame), so a
                                 # car carries over unless the decoder removes it (pytorch-PPUU FwdCNN_VAE.forward)
     anchor_prior: float = 0.0   # weight of KL(prior || N(0, I)) in the loss: pins the latent's units (our prior is
@@ -168,6 +169,28 @@ class ConvGRUCell(nn.Module):
         return self.drop_out((1 - g) * h + g * c)
 
 
+class SumCell(nn.Module):
+    """The gate-free transition (--transition sum): concatenate the state and the input, compute a change, ADD it, and
+    normalise:  d = conv3x3(SiLU(conv3x3([h, u])));  h' = GroupNorm(h + d).
+    No reset / update gates and no separate candidate: the only memory is the skip h -> h + d. GroupNorm after the
+    sum keeps the state's scale fixed over 30 steps (a plain h + d drifts). Hidden width 2C so the parameter count
+    (~3.5M at C = 256) matches the ConvGRU's. Dropout2d on the input u and on the output h', as in the ConvGRU, so
+    the planner's dropout-mask epistemic term means the same thing.
+    """
+
+    def __init__(self, ch: int, k: int = 3, dropout: float = 0.1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(2 * ch, 2 * ch, k, padding=k // 2)
+        self.conv2 = nn.Conv2d(2 * ch, ch, k, padding=k // 2)
+        self.norm = nn.GroupNorm(8, ch)
+        self.drop_in, self.drop_out = StickyDropout2d(dropout), StickyDropout2d(dropout)
+
+    def forward(self, h, u):
+        u = self.drop_in(u)
+        d = self.conv2(F.silu(self.conv1(torch.cat([h, u], 1))))
+        return self.drop_out(self.norm(h + d))
+
+
 class GaussHead(nn.Module):
     """conv3x3 in->hidden, LeakyReLU(0.2), conv3x3 hidden->2*z_ch  ->  (mu, logvar) per cell, each (B, z_ch, 8, 8).
 
@@ -240,7 +263,9 @@ class WorldModel(nn.Module):
         G = cfg.z_global or cfg.z_seq
         self.P_z = ZExpander(G, C) if G else nn.Conv2d(Z, C, 1)                    # z -> Pred input
         self.A = nn.Sequential(nn.Linear(3, C), nn.LeakyReLU(0.2), nn.Linear(C, C * 64))  # (acc, curv, v) -> 256x8x8
-        self.pred = ConvGRUCell(C, 3, p)                                           # Pred
+        if cfg.transition not in ("gru", "sum"):
+            raise ValueError(f"transition must be 'gru' or 'sum', got {cfg.transition}")
+        self.pred = (ConvGRUCell if cfg.transition == "gru" else SumCell)(C, 3, p)   # Pred
         if cfg.z_seq:                                                              # prior fixed N(0, I): no head
             self.prior = nn.Identity()
             self.fut = nn.Conv2d(4 * C, C, 1)                                      # 4 future encodings -> C
