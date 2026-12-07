@@ -69,6 +69,9 @@ def args_():
     p.add_argument("--plan_T", type=int, default=10)
     p.add_argument("--w_prog", type=float, default=0.5)
     p.add_argument("--w_epi", type=float, default=None)
+    p.add_argument("--w_yield", type=float, default=None, help="planner yield-cost weight (0 / unset = off)")
+    p.add_argument("--yield_tc", type=float, default=None, help="default: the t_c estimated here")
+    p.add_argument("--yield_v", type=float, default=None, help="default: the median circulating speed measured here")
     p.add_argument("--epi_thresh", type=float, default=None)
     p.add_argument("--fallback_thresh", type=float, default=None)
     p.add_argument("--fallback_on", choices=["epi", "risk"], default="epi")
@@ -124,6 +127,24 @@ def geometry_and_gap(a, cfg, recs):
     ent.to_csv(a.out + "_entries.csv", index=False)
     acc, rej = ent.accepted.to_numpy(), ent.rejected.dropna().to_numpy()
     t_c = a.t_c if a.t_c is not None else raff(acc, rej, a.cap)
+    vs = []
+    for r in recs:
+        tr = loaded[r].tracks
+        tr = tr[tr.trackId.isin(vehicle_ids(loaded[r]))]
+        d, phi = ring.polar(tr.x.to_numpy(), tr.y.to_numpy())
+        circ = ring.direction * np.sin(tr.heading.to_numpy() - phi) > 0.5
+        v = tr.speed.to_numpy()
+        vs.append(v[ring.in_band(d, slack=0.0) & circ & (v > 1.0)])
+    allv = np.concatenate(vs) if vs else np.zeros(0)
+    ring_v = float(np.median(allv)) if allv.size >= 20 else float("nan")
+    if np.isfinite(ring_v):
+        print(f"circulating speed (band, moving along the ring): median {ring_v:.1f} m/s ({allv.size} points)")
+    else:
+        from roundabout_wm.controller.cost import CostConfig
+        ring_v = CostConfig().yield_v
+        print(f"circulating speed: too few points ({allv.size}); using the default {ring_v:.1f} m/s")
+    a.ring_speed = ring_v
+    json.dump({"t_c": t_c, "ring_speed": ring_v}, open(a.out + "_yield.json", "w"))
     free = (acc >= a.cap).mean() if len(acc) else float("nan")
     print(f"human entries: {len(ent)} cars ({free:.0%} free: no ring traffic within {a.cap:g} s); "
           f"{len(rej)} waited and declined a lag; accepted lag (non-free) median "
@@ -181,7 +202,16 @@ def main():
     env = ReplayEnv(a.cache, a.data_dir, split[a.split], cfg, horizon=a.horizon, reactive=a.reactive)
     wins = entry_windows(a, cfg, env, ring)
     print(f"\n{len(wins)} {a.split} entry windows ({'reactive referee' if a.reactive else 'log replay'})")
-    ctrls = {**load_planners(a, cfg), **load_policies(a, cfg)}
+    a._ring_later = True
+    if a.w_yield:
+        a.yield_tc = a.yield_tc if a.yield_tc is not None else t_c
+        a.yield_v = a.yield_v if a.yield_v is not None else a.ring_speed
+        print(f"yield term for planners: w_yield {a.w_yield:g}, t_c {a.yield_tc:.2f} s, v {a.yield_v:.1f} m/s "
+              f"-> zone {a.yield_tc * a.yield_v:.1f} m of ring upstream of the entry")
+    planners = load_planners(a, cfg)
+    for pl in planners.values():
+        pl.ring = ring
+    ctrls = {**planners, **load_policies(a, cfg)}
     names = [x for x in a.policies.split(",") if x] + list(ctrls)
     rows = []
     for j, w in enumerate(wins):
