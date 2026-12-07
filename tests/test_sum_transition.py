@@ -84,3 +84,33 @@ def test_train_wm_v4_recipe_with_sum_and_residual():
     m.load_state_dict(ck["model"])
     assert isinstance(m.pred, SumCell)
     assert "inv" in pd.read_csv(os.path.join(run, "sumres", "log.csv")).columns
+
+
+def test_two_stage_from_scratch_and_recipe_args():
+    """The path sumres_train.sbatch takes: a deterministic stage 1 with the sum cell from random weights, then stage 2
+    (latent + v4's invariance settings) warm-started from it; recipe_args rebuilds a recipe without the skipped keys."""
+    S = inv_setup()
+    run = os.path.join(S["root"], "runs2")
+    env = dict(os.environ, PYTHONPATH=ROOT)
+    base = [sys.executable, os.path.join(ROOT, "scripts", "train_wm.py"), "--cache", S["cache"], "--runs_dir", run,
+            "--steps", "2", "--batch", "4", "--workers", "0", "--val_every", "1000", "--val_batches", "1",
+            "--transition", "sum", "--residual"]
+    r = subprocess.run(base + ["--run", "s1", "--deterministic"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    s1 = os.path.join(run, "s1", "last.pt")
+    r = subprocess.run(base + ["--run", "s2", "--init_from", s1, "--pz_init_scale", "0.01", "--inv_weight", "0.1",
+                               "--inv_target", "truth", "--inv_masks", S["inv"]], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    assert "warm start from" in r.stdout
+    a, b = torch.load(s1, map_location="cpu")["model"], torch.load(os.path.join(run, "s2", "last.pt"),
+                                                                    map_location="cpu")["model"]
+    assert "pred.conv1.weight" in a and a["pred.conv1.weight"].shape == b["pred.conv1.weight"].shape
+    # recipe_args: rebuild s2's recipe without transition / residual / init_from
+    out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "recipe_args.py"),
+                          os.path.join(run, "s2", "args.json"), "--skip", "transition", "residual", "init_from"],
+                         capture_output=True, text=True).stdout
+    assert "--inv_target=truth" in out and "--pz_init_scale=0.01" in out
+    assert "transition" not in out and "--residual" not in out and "init_from" not in out and "--run" not in out
+    got = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "recipe_args.py"),
+                          os.path.join(run, "s2", "args.json"), "--get", "init_from"], capture_output=True, text=True)
+    assert got.stdout.strip() == s1
