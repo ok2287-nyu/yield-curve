@@ -57,12 +57,22 @@ def load_planners(a, cfg):
     from roundabout_wm.controller.planner import ModelPlanner
     from roundabout_wm.models.world_model import WMConfig, WorldModel
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    extra = {k: v for k, v in (("w_epi", a.w_epi), ("epi_thresh", getattr(a, "epi_thresh", None))) if v is not None}
+    extra = {k: v for k, v in (("w_epi", a.w_epi), ("epi_thresh", getattr(a, "epi_thresh", None)),
+                               ("w_yield", getattr(a, "w_yield", None)), ("yield_tc", getattr(a, "yield_tc", None)),
+                               ("yield_v", getattr(a, "yield_v", None))) if v is not None}
     cc = CostConfig(w_prog=a.w_prog, **extra)
     fb = getattr(a, "fallback_thresh", None)
     fb_on = getattr(a, "fallback_on", "epi")
     named = {**extra, **({"fallback" if fb_on == "epi" else "fallback_risk": fb} if fb is not None else {})}
+    named = {k: v for k, v in named.items() if k not in ("yield_tc", "yield_v")}          # the name: weights only
     tag = "" if not named else "@" + ",".join(f"{k}={v:g}" for k, v in named.items())   # distinguishes variants
+    ring = None
+    if getattr(a, "yield_ring", None):
+        from roundabout_wm.yieldline import Ring
+        ring = Ring.from_json(a.yield_ring)
+        print(f"yield term: ring {a.yield_ring}")
+    if cc.w_yield > 0 and ring is None and not getattr(a, "_ring_later", False):
+        raise SystemExit("--w_yield needs --yield_ring (a ring json, e.g. runs/yield_line/val_react_ring.json)")
     print(f"model planners: {cc.to_dict()}")
     out = {}
     for path in a.ckpts:
@@ -77,6 +87,7 @@ def load_planners(a, cfg):
                                                 seed=a.seed, warp_ref="coast" if kind == "mpc_warp" else None,
                                                 name=f"{kind}:{run}", device=dev, fallback=fb,
                                                 fallback_on=fb_on)
+            out[f"{kind}:{run}{tag}"].ring = ring
     return out
 
 
@@ -122,6 +133,11 @@ def main():
                    help="planner progress weight (CostConfig default 0.2 makes coasting beat accelerating on an empty "
                         "road; 0.5 = Nov 13 calibration: the plan cheapest on real futures then never crashes)")
     p.add_argument("--w_epi", type=float, default=None, help="planner epistemic weight (default: CostConfig's)")
+    p.add_argument("--w_yield", type=float, default=None,
+                   help="planner yield-cost weight (default 0 = off); needs --yield_ring")
+    p.add_argument("--yield_ring", default=None, help="ring json from yield_line_eval (<out>_ring.json)")
+    p.add_argument("--yield_tc", type=float, default=None, help="critical gap, s (default CostConfig's 3.07)")
+    p.add_argument("--yield_v", type=float, default=None, help="typical circulating speed, m/s (default 7)")
     p.add_argument("--epi_thresh", type=float, default=None,
                    help="planner epistemic threshold: only std over masks of a plan's risk above it is penalised "
                         "(CostConfig default 0). With either set, planner names get a suffix, e.g. "

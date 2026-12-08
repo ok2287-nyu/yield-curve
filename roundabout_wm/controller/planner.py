@@ -103,7 +103,7 @@ class ModelPlanner:
         else:
             out = imagine(self.m, h, paths, self.stats, self.cfg, self.S, self.M, seed=seed, prev0=prev)
         cm = plan_costs(out["green"], out["speed"], out["acc"], out["curv"], self.cfg.render, self.cc,
-                        acc_prev=self.acc_prev)
+                        acc_prev=self.acc_prev, state=paths["state"], ring=getattr(self, "ring", None))
         if self.record_trace:
             g = out["green"].float()                                         # (M, S, P, T, 64, 64)
             cm["epi_pix"] = (g.var(0, unbiased=True).sum((-1, -2)).mean((0, 2)) if g.shape[0] > 1

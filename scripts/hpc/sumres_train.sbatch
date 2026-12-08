@@ -9,6 +9,8 @@
 #   sbatch scripts/hpc/sumres_train.sbatch
 #   sbatch --export=ALL,SKIP_S1=1 scripts/hpc/sumres_train.sbatch     # stage 1 already done
 #   sbatch --export=ALL,SKIP_TRAIN=1 scripts/hpc/sumres_train.sbatch  # evaluate only
+#   sum cell WITHOUT the residual decoder (ablation):
+#   CHANGE="--transition sum" RUN=ab_inv4_sum S1=det_sum sbatch --job-name=sum_nores scripts/hpc/sumres_train.sbatch
 #SBATCH --job-name=sumres
 #SBATCH --account=csci_ga_2271-2026fa
 #SBATCH --partition=c12m85-a100-1
@@ -22,7 +24,7 @@ set -euo pipefail
 source /scratch/ok2287/yield/venv/bin/activate && cd /scratch/ok2287/yield/roundabout_wm
 export PYTHONUNBUFFERED=1
 REF=${REF:-ab_inv4_01}; RUN=${RUN:-ab_inv4_sumres}; S1=${S1:-det_sumres}
-CHANGE="--transition sum --residual"
+CHANGE=${CHANGE:-"--transition sum --residual"}
 C="--cache ../round_cache"; D="--data_dir ../round_data"
 if [ -z "${SKIP_TRAIN:-}" ]; then
   REF_INIT=$(python scripts/recipe_args.py runs/$REF/args.json --get init_from)
