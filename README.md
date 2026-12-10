@@ -1,162 +1,107 @@
-# Roundabout world model
+# Yield Curve: can a world model learned from driving logs predict how others react to us?
 
-Turns rounD drone recordings into ego-centric bird's-eye-view training windows, and trains an
-action-conditioned stochastic world model on them (spatial RSSM-style, learned prior, kinematic ego).
+An action-conditioned, stochastic video world model of a real roundabout, learned from drone recordings,
+with planners that drive inside it. NYU Computer Vision (Prof. Saining Xie), Fall 2026.
+Team: Ojaswi Kaushik, Vaibhav Chaudhari, Gaurav Kumar.
+
+**Short answer: mostly no, and we can say why.** A model trained only on logs learns that our car drags
+the car ahead along with it, because in human driving both accelerate together. We call this the *leash*.
+Planners inside a leashed model crash 3–4× as often. A counterfactual training objective cuts those crashes
+4–5×, reproduced across three encoders. What remains comes from the planner and from cars the model fails
+to imagine.
+
+## The model
+
+```mermaid
+flowchart LR
+    S["10 past frames<br/>64×64, ego-centric"] --> E["Encoder<br/>CNN · ViT · MAE-ViT"]
+    E --> G["ConvGRU state h<br/>256×8×8"]
+    A["ego action<br/>accel, curvature"] --> U(("+"))
+    Z["latent z, 8×8×8<br/>train: posterior q(z|h, next frame)<br/>imagine: prior p(z|h)"] --> U
+    U --> G
+    G --> D["Decoder"] --> P["next frame:<br/>other road users"]
+    G -. "repeat, 4 s" .-> G
+```
+
+- **Data:** [rounD](https://levelxdata.com/round-dataset/), Neuweiler roundabout, rendered as 64×64 ego-centric
+  frames (red road, green other road users, blue ego). Split by recording, so test traffic is never seen.
+- **Training:** deterministic stage (50k steps), then stochastic stage (20k steps) with a per-cell Gaussian
+  latent, learned prior, KL loss and z-dropout. See [`docs/training_protocol.md`](docs/training_protocol.md).
+- **Planner:** 6 action plans (brake … go) × 4 prior samples × 4 masks over 2 s; cost = collision + proximity
+  + progress + comfort; drive the cheapest for 0.2 s, replan. A PPUU-style learned policy is also included.
+- **Referees:** closed-loop on held-out recordings, with the logged traffic replayed as recorded, or with
+  reactive traffic (a car-following model, so other cars can brake for us).
+
+## The leash and the fix
+
+We measure an **action gain** per road user: change the ego's plan, and compare how far the model moves
+another car between the two imagined futures with how far it really moves relative to the ego.
+1 is correct; 0 means the car is glued to the ego.
+
+- **Leash:** under "go", only **34%** of the car ahead's real motion survives in the baseline model.
+- **Fix (v4):** during training, imagine other ego actions and require road users that cannot react in time
+  to follow their **true recorded future** (counterfactual invariance against the truth, plus abduction of
+  the latent). Softer versions, which only asked imagined futures to agree with each other, were gamed.
+
+Front and side crashes of the model planner, closed loop on held-out recordings:
+
+| Encoder | Baseline | v4 | Split |
+| --- | --- | --- | --- |
+| CNN | 31 | **8** | test |
+| ViT (from scratch) | 30 | **6** | test, p = 3.5×10⁻⁵ (second seed: 31 → 4) |
+| MAE-pretrained ViT | 37 | **10** | validation, p = 4×10⁻⁵ |
+
+Across every model we trained, crashes fall about five-fold from a strong leash to v4, then flatten:
+loosening the leash further no longer helps.
+
+## What else we found
+
+- **Past v4, a better model stops paying.** Remaining crashes are the planner trading risk for progress.
+  Falling back to the lowest-risk plan when risk spikes cuts them 8 → 1.
+- **Cut-ins are not the leash.** Every model enters in front of ring traffic about 4× as often as humans
+  (0.12–0.13 of entries vs 0.03; Raff critical gap 3.07 s). A yield cost made the planner wait 7× longer,
+  with no fewer cut-ins: the model rarely imagines cars arriving from upstream.
+- **Cars fade in imagination, and it's the latent.** With the true future in the loop (posterior), cars
+  persist; under the factorised prior, a third or more fade within 4 s. A PPUU-style global latent keeps
+  more of them (mass 0.54 → 0.68–0.72) but as blur (sharpness 0.77 → 0.59–0.60), with no fewer crashes.
+- **Negative results:** MAE pretraining did not help; training on the model's own rollouts gave the best
+  forecasts and the worst leash.
+
+The full write-up is in the course report (link to follow).
+
+## Running it
+
+```bash
+pip install numpy pandas opencv-python-headless matplotlib imageio torch
+python -m pytest tests
+python scripts/build_cache.py --data_dir $DATA --out_dir $SCRATCH/round_cache   # needs your own rounD access
+python scripts/train_wm.py ...        # two stages, see docs/training_protocol.md
+python scripts/replay_eval.py ...     # closed-loop crashes (--reactive for reactive traffic)
+python scripts/action_gain.py ...     # the leash measurement
+python scripts/yield_line_eval.py ... # entries, gaps, cut-ins at the yield line
+```
+
+`scripts/hpc/` holds the Slurm jobs that produced every number above (NYU HPC, A100).
+Setup details, conventions and the team workflow: [`docs/team_setup.md`](docs/team_setup.md).
 
 ## Layout
 
 ```
-roundabout_wm/
-  config.py       every design decision (rates, window, crop, clipping) in one place
-  round_io.py     reading rounD files; coordinate conventions
-  kinematics.py   actions (acceleration, curvature) <-> kinematic ego update (numpy + torch)
-  render.py       ego-centric 3x64x64 renderer: red = road, green = other road users, blue = ego
-  build.py        render + cache one recording; split by recording
-  dataset.py      PyTorch Dataset over the cache; normalisation stats (rollout length chosen at load time)
-  models/
-    encoders.py   per-frame encoders behind --encoder (cnn here; vit added by its owner); contract 3x64x64 -> 256x8x8
-    world_model.py  v1: encoder -> ConvGRU -> green-only decoder; learned prior, z-dropout, stop-gradient on prior samples
-  wm_eval.py      warp-previous baseline, counterfactual action swaps
-scripts/
-  check_overlay.py   step 1: trajectories on the aerial image
-  check_actions.py   step 2: integrate extracted actions, compare with recorded paths
-  render_track.py    step 4: one ego track as a GIF next to the aerial view
-  build_cache.py     step 5: cache all Neuweiler recordings, write split.json and stats.json
-  train_wm.py        train a world model (checkpoints + auto-resume, validation with baselines)
-  hpc/               Cloud Bursting job scripts (cache build on CPU, training on A100)
-tests/
-  test_conventions.py  sign conventions (ahead = up, left = left), kinematics round-trip, torch == numpy
-  test_world_model.py  encoder contract, shapes, action-only-into-Pred, no future leakage, stop-gradient, warp baseline vs renderer
-docs/decisions.md      what was decided and why
-docs/experiments.md    the CNN / ViT / ViT+MAE comparison: who runs what, what to compare
+roundabout_wm/   data pipeline, renderer, world model, encoders, controllers (planner, policy, costs), yield-line metrics
+scripts/         training, evaluation, diagnostics; scripts/hpc/ = Slurm jobs
+tests/           conventions, model contracts (no future leakage), controllers, metrics
+docs/            decisions, training protocol, experiment notes
 ```
 
-## Run
+## Data licence
 
-```bash
-pip install numpy pandas opencv-python-headless matplotlib imageio torch
-python tests/test_conventions.py
-python scripts/check_overlay.py --data_dir $DATA --rec 17
-python scripts/check_actions.py --data_dir $DATA --rec 17 --track 30
-python scripts/render_track.py  --data_dir $DATA --rec 17 --track 30
-python scripts/build_cache.py   --data_dir $DATA --out_dir $SCRATCH/round_cache
-```
+rounD is licensed for non-commercial research and **may not be redistributed**. This repository contains
+code only: no recordings, caches, renders, videos or checkpoints. Request your own access from
+[levelXdata](https://levelxdata.com/round-dataset/) to run it.
 
-`$DATA` is the folder holding `NN_tracks.csv`, `NN_tracksMeta.csv`, `NN_recordingMeta.csv`, `NN_background.png`.
-Each person uses their own copy (rounD licence: no sharing inside the group).
+## References
 
-**Training an encoder run? Follow [`docs/training_protocol.md`](docs/training_protocol.md)** (stage 1 deterministic, stage 2 stochastic, then the manual check).
-
-## Teammate setup (NYU HPC Cloud Bursting)
-
-Rules first:
-- **Never share rounD data**, not even inside the team (licence). Everyone downloads with their own approved
-  access and builds their own cache. `.gitignore` keeps data, caches, renders and checkpoints out of git; don't
-  force-add them.
-- Cloud Bursting only (account `csci_ga_2271-2026fa`); nothing on the Torch cluster.
-- Shared code is identical across runs. The only file you change for your run is `roundabout_wm/models/encoders.py`.
-
-Paths below use `$USER`, so they work for any netid; the sbatch scripts expect exactly this layout:
-
-```
-/scratch/$USER/yield/
-  round_data/      NN_tracks.csv, NN_tracksMeta.csv, NN_recordingMeta.csv, NN_background.png
-  venv/            Python environment
-  roundabout_wm/   this repo
-  round_cache/     built by step 4
-```
-
-**1. Data.** Upload your own rounD zip (e.g. `round-dataset-v1.1.zip`) through the portal's Files view, then
-put the contents of its `data/` folder into `round_data/`:
-
-```bash
-mkdir -p /scratch/$USER/yield/raw /scratch/$USER/yield/round_data
-cd /scratch/$USER/yield
-unzip ~/round-dataset-v1.1.zip -d raw            # adjust to where you uploaded it
-cp raw/*/data/* round_data/                      # adjust if the zip's folder layout differs
-ls round_data | head                              # expect 00_background.png, 00_recordingMeta.csv, ...
-```
-
-**2. Environment.** (Ojaswi's: Python 3.9, torch 2.8.0+cu128.)
-
-```bash
-cd /scratch/$USER/yield
-python3 -m venv venv && source venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cu128
-pip install numpy pandas opencv-python-headless matplotlib imageio pillow wandb
-wandb login          # once; paste your API key from wandb.ai/authorize (stored in ~/.netrc)
-```
-
-Weights & Biases is optional (`WANDB=1` on the sbatch line). All three runs should log to the same W&B project
-so they can be compared side by side: set `export WANDB_ENTITY=<team>` (and keep the default project
-`yield-curve`) in your `~/.bashrc`. If a compute node has no internet, use `WANDB=offline` and later run
-`wandb sync runs/<run>/wandb/offline-run-*` from the login node. `runs/<run>/log.csv` is written either way.
-
-**3. Code.**
-
-```bash
-cd /scratch/$USER/yield
-git clone https://github.com/ok2287-nyu/yield-curve.git roundabout_wm
-cd roundabout_wm
-python tests/test_conventions.py && python tests/test_world_model.py      # all "ok"
-```
-
-If the clone fails (no GitHub access from the node), download the repo as a zip on your laptop and upload it.
-
-**4. Build your cache** (CPU partition, no GPU hours; about an hour; resubmit if cut short, finished
-recordings are skipped):
-
-```bash
-sbatch scripts/hpc/build_cache.sbatch      # output in round_cache_<jobid>.out
-```
-
-**5. Check it matches.** The end of the job output (from `scripts/hpc/check_cache.py`) must show exactly the
-reference numbers below. If anything differs, stop and tell the team before training: the encoder comparison is
-only fair if all three caches are identical.
-
-| Quantity | Reference (Ojaswi, job 9435) |
-|---|---|
-| Recordings | 22: 2 ... 23 |
-| Split | train 2-17, val 18-20, test 21-23 |
-| Ego tracks / frames | 10,428 / 793,957 (about 9.8 GB on disk) |
-| Windows at n_pred = 20 | train 70,873, val 17,374, test 14,309 |
-| `stats.json` | speed 6.29 +/- 3.16 m/s; acceleration 0.31 +/- 0.91 m/s^2; curvature 0.0026 +/- 0.032 1/m |
-
-**6. Add your encoder** in `roundabout_wm/models/encoders.py` and register it in `build_encoder`. It must pass
-`check_encoder_contract` in `tests/test_world_model.py`: input one frame `(B, 3, 64, 64)` in [0, 1], output
-`(B, 256, 8, 8)` where cell `(r, c)` is the 8x8-pixel patch at row r, column c; deterministic in train mode
-(no dropout in the encoder, decision 17). Add a test that calls `check_encoder_contract` on it.
-
-**7. Train** only after the `cnn` run has passed the gate (`docs/experiments.md`):
-
-```bash
-sbatch --export=ALL,ENCODER=vit,RUN=vit,WANDB=1 scripts/hpc/train_wm.sbatch
-sbatch --export=ALL,ENCODER=vit,RUN=vit_mae,INIT=runs/mae/encoder.pt,WANDB=1 scripts/hpc/train_wm.sbatch
-```
-
-Use the same `STEPS` as the `cnn` run. Check GPU use on a running job with
-`srun --jobid=<id> --overlap nvidia-smi` (aim for > 50%; GPU nodes idle for 20 minutes are shut down).
-
-## Using the dataset
-
-```python
-from roundabout_wm.config import Config
-from roundabout_wm.dataset import RounDWindows, load_stats
-import json
-cfg = Config()
-split = json.load(open(f"{cache}/split.json"))
-stats = load_stats(f"{cache}/stats.json")
-train = RounDWindows(cache, split["train"], cfg, stats)
-item = train[0]
-# images (30, 3, 64, 64) in [0,1]; speed (30, 1); actions (29, 2); ego_state (30, 4)
-# warm up on images[:10]; predict the green channel of images[10:] given actions[9:] and speed[9:]
-```
-
-## Numbers from recording 17 (Neuweiler)
-
-| Check | Result |
-|---|---|
-| Background scale | 0.1016 m/px (orthoPxToMeter x 10); 0.03% of track points fall off the image |
-| Action round trip, 3 s open loop | position error median 0.41 m, 95th pct 1.01 m, max 2.20 m (597 cars) |
-| Cache | 585 ego tracks, 48,267 frames, 7,088 windows, 567 MB, 18 s to build |
-| Normalisation (rec 17 only) | speed 5.8 +/- 3.4 m/s; accel 0.38 +/- 0.94 m/s^2; curvature 0.002 +/- 0.033 1/m |
+- M. Henaff, A. Canziani, Y. LeCun. *Model-Predictive Policy Learning with Uncertainty Regularization for
+  Driving in Dense Traffic* (PPUU). ICLR 2019.
+- R. Krajewski et al. *The rounD Dataset: A Drone Dataset of Road User Trajectories at Roundabouts in Germany.*
+  ITSC 2020.
