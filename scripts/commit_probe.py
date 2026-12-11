@@ -1,24 +1,34 @@
-"""Do prior samples COMMIT to a position for an observed car, or do they all hedge like the prior mean?
+"""Do prior samples COMMIT to positions for an observed car, do they EXPLORE, and are they RIGHT?
 
     python scripts/commit_probe.py --cache ../round_cache --data_dir ../round_data --ckpt runs/ab_inv4_01/last.pt
 
-Same targets as removal_probe.py (a car present in every warm-up frame and in view for all 4 s). For each window:
-K prior-sample rollouts, the prior-mean rollout and the posterior-mean rollout (reference). Per target and step:
-    kept    decoded green on the car's exact true footprint / its area
-            pmean (the prior mean), sample (average over the K samples), best (the best of the K samples), post
-    peak    the brightest predicted pixel within 6 m of the car's true footprint (1 = a solid car drawn somewhere
-            near it, low = only a faint smear): a committed sample is bright even when it is in the wrong place
-    div     mean pixel-wise |difference| between pairs of samples within that 6 m area / the car's area: how much
-            the samples disagree about where the car is (0 = all the same)
-Reading at 4 s: best >> sample and peak_sample >> peak_pmean -> samples commit, mostly to the wrong place (the prior
-picks positions badly); best ~ sample ~ pmean and low peak / div -> samples do not commit at all: every sample is the
-same hedge, and the latent carries no positional choice.
+Same targets as removal_probe.py (a car present in every warm-up frame and in view for all 4 s). Per window: K prior
+samples (one rollout each), the prior mean and a posterior rollout (reference). Everything is measured inside the
+car's ASSOCIATION REGION: within --assoc_m of its true footprint, minus the true footprints of the other road users
+(so a neighbour is not counted as this car). Per sample and step, the car-sized box (the true footprint's shape) is
+slid over the region to find where the sample draws the most car:
+    commitment   C  occupancy inside that best box / box area: is a solid car drawn SOMEWHERE (1) or a smear (low)?
+                 Q  occupancy in the best box / all occupancy in the region: is it compact?
+    diversity    Vb mean squared distance (m^2) of the samples' best-box centres from their mean: do samples explore?
+                 Vw occupancy-weighted spatial variance (m^2) around each sample's own centroid: does a sample hedge?
+                    (Vt: the same for the true footprint, the floor for a solid car)
+                 rho = Vb / (Vb + Vw)
+    accuracy     kept on the exact true footprint: average sample, and the oracle (best) of 1 / 2 / 4 / 8 samples
+                 (expected best over random subsets of the same K rollouts); minFDE (m) of the box centres
+    calibration  energy score (m) of the box centres at that step (lower is better)
+    missing      share of samples drawing under 20 % of the car's area in the region (counted, never dropped: the
+                 box centre is still defined, so FDE / ES include them)
+Whole trajectory: minADE (one sample for all 20 steps) and the trajectory energy score (20 centres concatenated).
+Reading (4 s): oracle rises with K and C high -> samples explore plausible positions; C high, oracle flat -> they
+commit with poor coverage or bias; oracle rises, C low -> some diversity but each sample still hedges; oracle flat,
+C low, Vb small -> the latent does not resolve position at all.
 Numbers only; rendered rounD data stays on HPC / your own machine.
 """
 import argparse
 import json
 import os
 import sys
+from math import comb
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -34,21 +44,79 @@ from roundabout_wm.dataset import RounDWindows
 from roundabout_wm.models.world_model import WMConfig, WorldModel
 
 REPORT = (1, 5, 10, 15, 20)
+ORACLE_K = (1, 2, 4, 8)
 
 
-def car_scores(preds, fp, near):
-    """preds (K, H, W) sample pictures of one step; fp the car's true footprint; near (H, W) bool, the area within
-    6 m of it. -> (kept per sample (K,), peak per sample (K,), div: mean pairwise |diff| in `near` / area)."""
-    m = fp > 0.1
-    area = max(float(fp[m].sum()), 1e-6)
-    kept = preds[:, m].sum(1) / area
-    peak = preds[:, near].max(1) if near.any() else np.zeros(len(preds))
-    K = len(preds)
+# ---- geometry and scores (pure numpy; tested) ------------------------------------------------------------------
+def expected_max(values, k):
+    """Expected maximum of a uniformly random k-subset of `values` (exact, no sampling)."""
+    v = np.sort(np.asarray(values, np.float64))
+    K = len(v)
+    k = min(k, K)
+    w = np.array([comb(i, k - 1) for i in range(K)], np.float64) / comb(K, k)
+    return float((v * w).sum())
+
+
+def fit_box(pred, kernel, region):
+    """Best placement of a car-shaped kernel inside `region`. pred (H, W) occupancy; kernel (h, w) 0/1 car shape.
+    -> (box sum, (row, col) centre of the best placement in px)."""
+    x = (pred * region).astype(np.float32)
+    s = cv2.filter2D(x, -1, kernel.astype(np.float32), borderType=cv2.BORDER_CONSTANT)
+    s[~region] = -1.0
+    r, c = np.unravel_index(int(np.argmax(s)), s.shape)
+    return float(s[r, c]), (float(r), float(c))
+
+
+def centroid_var(w):
+    """Occupancy-weighted centroid (row, col) and spatial variance (px^2) of w (H, W) >= 0."""
+    tot = w.sum()
+    if tot <= 1e-9:
+        return None, 0.0
+    rr, cc = np.indices(w.shape)
+    mr, mc = (rr * w).sum() / tot, (cc * w).sum() / tot
+    return (mr, mc), float((((rr - mr) ** 2 + (cc - mc) ** 2) * w).sum() / tot)
+
+
+def energy_score(points, truth):
+    """points (K, D), truth (D,) -> sample energy score (lower is better; Euclidean, U-statistic form)."""
+    P = np.asarray(points, np.float64)
+    K = len(P)
+    a = np.linalg.norm(P - truth, axis=1).mean()
     if K < 2:
-        return kept, peak, 0.0
-    v = preds[:, near]
-    d = [np.abs(v[i] - v[j]).sum() for i in range(K) for j in range(i + 1, K)]
-    return kept, peak, float(np.mean(d) / area)
+        return float(a)
+    d = sum(np.linalg.norm(P[i] - P[j]) for i in range(K) for j in range(i + 1, K))
+    return float(a - d / (K * (K - 1)))
+
+
+def car_kernel(fp):
+    m = fp > 0.1
+    r, c = np.nonzero(m)
+    return m[r.min():r.max() + 1, c.min():c.max() + 1].astype(np.uint8)
+
+
+def step_scores(preds, fp, region, m_per_px, miss_frac=0.2):
+    """preds (K, H, W) sample pictures at one step; fp the car's true footprint; region its association region.
+    -> dict of per-sample arrays and per-step numbers (centres in metres)."""
+    kern = car_kernel(fp)
+    box_area = float(kern.sum())
+    mtrue = fp > 0.1
+    area = max(float(fp[mtrue].sum()), 1e-6)
+    tc, vt = centroid_var(fp * mtrue)
+    out = dict(C=[], Q=[], Vw=[], kept=[], centre=[], missing=[])
+    for y in preds:
+        bs, ctr = fit_box(y, kern, region)
+        inreg = float((y * region).sum())
+        _, vw = centroid_var(y * region)
+        out["C"].append(bs / box_area)
+        out["Q"].append(bs / (inreg + 1e-6))
+        out["Vw"].append(vw * m_per_px ** 2)
+        out["kept"].append(float(y[mtrue].sum() / area))
+        out["centre"].append((ctr[0] * m_per_px, ctr[1] * m_per_px))
+        out["missing"].append(inreg < miss_frac * area)
+    out = {k: np.asarray(v) for k, v in out.items()}
+    out["truth"] = np.array(tc) * m_per_px
+    out["Vt"] = vt * m_per_px ** 2
+    return out
 
 
 def main():
@@ -64,13 +132,14 @@ def main():
     p.add_argument("--k", type=int, default=8, help="prior samples per window")
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--near_m", type=float, default=6.0, help="radius around the true footprint for peak / div")
+    p.add_argument("--assoc_m", type=float, default=8.0, help="association region: within this many m of the car")
     p.add_argument("--min_area", type=float, default=4.0)
     p.add_argument("--out", default=None)
     a = p.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     cfg = Config()
     n, T, rc = cfg.data.n_cond, cfg.data.n_pred, cfg.render
+    mpp = rc.m_per_px
     split = json.load(open(os.path.join(a.cache, "split.json")))[a.split]
     s = torch.load(a.ckpt, map_location=dev)
     m = WorldModel(WMConfig(**s["wm_cfg"])).to(dev).eval()
@@ -78,7 +147,7 @@ def main():
     ds = RounDWindows(a.cache, split, cfg, s["stats"], n_pred=T)
     idx = np.sort(np.random.default_rng(a.seed).choice(len(ds), min(a.n_windows, len(ds)), replace=False))
     tracks = WindowTracks(SimpleNamespace(cfg=cfg, ds=ds, rec_ids=split), a.cache, a.data_dir)
-    r = int(round(a.near_m / rc.m_per_px))
+    r = int(round(a.assoc_m / mpp))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     jobs = []
     for i in idx:
@@ -89,14 +158,20 @@ def main():
         if ti is None:
             continue
         tid = cars[ti]["id"]
-        pose = lambda j: tuple(win[j].loc[tid, ["x", "y", "heading", "length", "width"]])
-        fps = np.stack([render_poses([pose(n + t)], st[n + t], rc) for t in range(T)])
-        near = np.stack([cv2.dilate((f > 0.1).astype(np.uint8), kernel) > 0 for f in fps])
-        jobs.append((int(i), fps, near))
-    print(f"{len(idx)} {a.split} windows | {len(jobs)} target cars | K = {a.k} prior samples each")
+        pose = lambda j, t_: tuple(win[j].loc[t_, ["x", "y", "heading", "length", "width"]])
+        fps, regions = [], []
+        for t in range(T):
+            j = n + t
+            fp = render_poses([pose(j, tid)], st[j], rc)
+            others = render_poses([pose(j, o) for o in win[j].index if o != tid], st[j], rc)
+            reg = (cv2.dilate((fp > 0.1).astype(np.uint8), kernel) > 0) & ~(others > 0.1)
+            fps.append(fp); regions.append(reg | (fp > 0.1))
+        jobs.append((int(i), np.stack(fps), np.stack(regions)))
+    print(f"{len(idx)} {a.split} windows | {len(jobs)} target cars | K = {a.k} prior samples | association region "
+          f"{a.assoc_m:.0f} m")
 
-    keys = ("kept_pmean", "kept_sample", "kept_best", "kept_post", "peak_pmean", "peak_sample", "peak_post", "div")
-    acc = {(k, t): [] for k in keys for t in range(T)}
+    per = {t: [] for t in range(T)}                          # per step: list of per-car dicts
+    traj = []                                                # per car: (minADE, ES_traj)
     with torch.no_grad():
         for j in range(0, len(jobs), a.batch):
             chunk = jobs[j:j + a.batch]
@@ -105,34 +180,55 @@ def main():
             torch.manual_seed(a.seed + j)
             samples = torch.stack([scheduled_rollout(m, b, n, T, lambda s_: "prior") for _ in range(a.k)], 1)
             pmean = scheduled_rollout(m, b, n, T, lambda s_: "pmean")
-            post = scheduled_rollout(m, b, n, T, lambda s_: "post")       # posterior samples, the reference
+            post = scheduled_rollout(m, b, n, T, lambda s_: "post")
             samples, pmean, post = (x.clamp(0, 1).cpu().numpy() for x in (samples, pmean, post))
-            for bi, (_, fps, near) in enumerate(chunk):
+            for bi, (_, fps, regs) in enumerate(chunk):
+                cents, truths = [], []
                 for t in range(T):
-                    ks, pk, dv = car_scores(samples[bi, :, t], fps[t], near[t])
-                    k0, p0, _ = car_scores(pmean[bi, t][None], fps[t], near[t])
-                    k1, p1, _ = car_scores(post[bi, t][None], fps[t], near[t])
-                    for key, v in (("kept_pmean", k0[0]), ("kept_sample", ks.mean()), ("kept_best", ks.max()),
-                                   ("kept_post", k1[0]), ("peak_pmean", p0[0]), ("peak_sample", pk.mean()),
-                                   ("peak_post", p1[0]), ("div", dv)):
-                        acc[(key, t)].append(float(v))
+                    sc = step_scores(samples[bi, :, t], fps[t], regs[t], mpp)
+                    pm = step_scores(pmean[bi, t][None], fps[t], regs[t], mpp)
+                    po = step_scores(post[bi, t][None], fps[t], regs[t], mpp)
+                    c = sc["centre"]
+                    vb = float(((c - c.mean(0)) ** 2).sum(1).mean())
+                    vw = float(sc["Vw"].mean())
+                    per[t].append(dict(
+                        C=sc["C"].mean(), C_pmean=pm["C"][0], C_post=po["C"][0], Q=sc["Q"].mean(),
+                        Vb=vb, Vw=vw, Vt=sc["Vt"], rho=vb / (vb + vw + 1e-9),
+                        kept=sc["kept"].mean(), kept_pmean=pm["kept"][0], kept_post=po["kept"][0],
+                        **{f"oracle{k}": expected_max(sc["kept"], k) for k in ORACLE_K if k <= a.k},
+                        minFDE=float(np.linalg.norm(c - sc["truth"], axis=1).min()),
+                        ES=energy_score(c, sc["truth"]), missing=float(sc["missing"].mean())))
+                    cents.append(c); truths.append(sc["truth"])
+                C = np.stack(cents, 1)                       # (K, T, 2)
+                tr = np.stack(truths)                        # (T, 2)
+                ade = np.linalg.norm(C - tr, axis=2).mean(1)
+                traj.append((float(ade.min()), energy_score(C.reshape(len(C), -1), tr.reshape(-1))))
     name = f"{os.path.basename(os.path.dirname(os.path.abspath(a.ckpt)))}/{os.path.basename(a.ckpt)}"
-    print(f"\n{name}: kept on the exact footprint (pmean / sample avg / best of {a.k} / posterior), peak within "
-          f"{a.near_m:.0f} m (pmean / sample / posterior), div between samples")
-    print(f"{'time':>5s} {'k_pmean':>8s} {'k_samp':>7s} {'k_best':>7s} {'k_post':>7s} {'pk_pmean':>9s} {'pk_samp':>8s} "
-          f"{'pk_post':>8s} {'div':>6s}")
     rows = []
     for t in range(T):
-        rr = dict(step=t + 1, time_s=round((t + 1) * cfg.data.dt, 2),
-                  **{k: float(np.mean(acc[(k, t)])) for k in keys}, n=len(acc[("div", t)]))
-        rows.append(rr)
-        if t + 1 in REPORT:
-            print(f"{rr['time_s']:4.1f}s {rr['kept_pmean']:8.2f} {rr['kept_sample']:7.2f} {rr['kept_best']:7.2f} "
-                  f"{rr['kept_post']:7.2f} {rr['peak_pmean']:9.2f} {rr['peak_sample']:8.2f} {rr['peak_post']:8.2f} "
-                  f"{rr['div']:6.2f}")
+        d = pd.DataFrame(per[t]).mean().to_dict()
+        rows.append(dict(step=t + 1, time_s=round((t + 1) * cfg.data.dt, 2), n=len(per[t]), **d))
+    df = pd.DataFrame(rows)
+    ok = [k for k in ORACLE_K if k <= a.k]
+    print(f"\n{name}: {len(jobs)} target cars")
+    print("commitment (C: best car-sized box fill; Q: share of the region's occupancy in that box) and diversity (m^2)")
+    print(f"{'time':>5s} {'C samp':>7s} {'C pmean':>8s} {'C post':>7s} {'Q samp':>7s} {'Vb':>6s} {'Vw':>6s} "
+          f"{'Vt':>5s} {'rho':>5s} {'missing':>8s}")
+    for _, r_ in df[df.step.isin(REPORT)].iterrows():
+        print(f"{r_.time_s:4.1f}s {r_.C:7.2f} {r_.C_pmean:8.2f} {r_.C_post:7.2f} {r_.Q:7.2f} {r_.Vb:6.1f} "
+              f"{r_.Vw:6.1f} {r_.Vt:5.1f} {r_.rho:5.2f} {r_.missing:8.2f}")
+    print("accuracy (kept on the exact footprint; oracle = best of k samples) and calibration (m)")
+    print(f"{'time':>5s} {'pmean':>6s} {'samp':>6s} " + " ".join(f"{'best' + str(k):>6s}" for k in ok) +
+          f" {'post':>6s} {'minFDE':>7s} {'ES':>6s}")
+    for _, r_ in df[df.step.isin(REPORT)].iterrows():
+        print(f"{r_.time_s:4.1f}s {r_.kept_pmean:6.2f} {r_.kept:6.2f} " +
+              " ".join(f"{r_[f'oracle{k}']:6.2f}" for k in ok) + f" {r_.kept_post:6.2f} {r_.minFDE:7.2f} {r_.ES:6.2f}")
+    ta = np.array(traj)
+    print(f"whole 4 s trajectory: minADE {ta[:, 0].mean():.2f} m, trajectory energy score {ta[:, 1].mean():.2f} m "
+          f"(box centres, one sample for all steps)")
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ckpt)), "commit_probe.csv")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    pd.DataFrame(rows).to_csv(out, index=False)
+    df.assign(minADE=ta[:, 0].mean(), ES_traj=ta[:, 1].mean()).to_csv(out, index=False)
     print(f"wrote {out}")
 
 
