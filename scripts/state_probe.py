@@ -242,6 +242,7 @@ def main():
                   f"{r['cos_refresh']:8.3f} {r['hn_post']:9.2f} {r['hn_prior']:8.2f}")
     print("kept: occupancy on the target car / its area; prec: share of all occupancy on a true road user")
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ckpt)), "state_probe.csv")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     pd.DataFrame(rows).to_csv(out, index=False)
     print(f"wrote {out}")
 

@@ -217,6 +217,7 @@ def main():
         print("  moved targets at 4 s by kind (share of the state difference around current / start / cv cell): " +
               "  ".join(f"{k} n={d['n']} {d['now']:.2f}/{d['start']:.2f}/{d['cv']:.2f}" for k, d in kinds.items()))
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ckpts[0])), "removal_probe.csv")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     pd.DataFrame(rows).to_csv(out, index=False)
     print(f"\nwrote {out}  (dh_loc: 1 = all of the difference around the car, {9 / 64:.2f} = spread evenly)")
 
