@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from commit_probe import energy_score, expected_max, fit_box, step_scores
+from commit_probe import car_kind, energy_score, expected_max, fit_box, step_scores
 
 
 def _scene():
@@ -79,4 +79,20 @@ def test_end_to_end_on_a_fake_recording():
     d = pd.read_csv(out)
     assert len(d) == cfg.data.n_pred and d.n.iloc[0] > 0
     assert (d.oracle4 >= d.oracle2 - 1e-9).all() and (d.oracle2 >= d.oracle1 - 1e-9).all()
-    assert (abs(d.oracle1 - d.kept) < 1e-6).all() and d.minADE.notna().all()
+    assert (abs(d.oracle1 - d.kept) < 1e-6).all() and d.minADE.notna().all() and d.dC.notna().all()
+
+
+def test_car_kind():
+    n = 10
+    assert car_kind(np.zeros(30), False, n) == "parked"
+    assert car_kind(np.r_[np.zeros(n), np.linspace(0, 5, 20)], False, n) == "starter"
+    assert car_kind(np.full(30, 7.0), True, n) == "lead" and car_kind(np.full(30, 7.0), False, n) == "moving"
+
+
+def test_average_of_committed_samples_is_blurrier():
+    fp, region = _scene()
+    right = fp.copy()
+    wrong = np.zeros_like(fp); wrong[22:26, 30:36] = 1
+    sc = step_scores(np.stack([right, wrong]), fp, region, 0.75)
+    av = step_scores(np.stack([right, wrong]).mean(0)[None], fp, region, 0.75)
+    assert sc["C"].mean() - av["C"][0] > 0.4
