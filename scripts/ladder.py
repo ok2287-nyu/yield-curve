@@ -19,6 +19,17 @@ Rungs (all predict the SAME target frames n .. n+T-1, so columns are comparable)
                  (training's z-dropout gives runs of ~1-2); lost at every L = the prior is wrong more basically
 A drop between two rungs points at the part that rung adds. Deterministic models: post = prior (z = 0).
 
+Probe rungs (--probes; what does the latent carry? does one posterior step bring lost cars back?):
+    zero_z       z = 0 at every step: does the dynamics need z at all to keep cars?
+    post_xwin    the posterior latents of ANOTHER window (batch rolled by one): scene-specific content, or a generic
+                 "keep cars" signal? (compare kept AND invented: more green anywhere is not keeping)
+    post_sshuf   this window's posterior latents with the 8x8 cells permuted (one permutation per batch): is the
+                 content tied to WHERE the cars are? (spatial latents only)
+    post_tshuf   this window's posterior latents in a random step order: is it tied to WHEN?
+    refresh_<k>  prior samples everywhere except ONE posterior step after k prior steps; printed just before and
+                 just after it: lost cars that come back in one step = the posterior acts as an observation correction
+The posterior latents are those of the roll_post rollout (z_source="post"), replayed with z_source="given".
+
 Scoring per target frame (all geometry in the logged ego pose of that frame, from the raw rounD tracks):
     seen car     a road user visible in the crop during the warm-up; arrivals = the others visible later
     corridor     the car's true footprints from (t - tol) .. (t + tol), dilated by --dilate px: where a sample that
@@ -61,6 +72,8 @@ REPORT = (1, 5, 10, 20)
 BASE_RUNGS = ("truth", "recon", "1step_post", "1step_prior", "roll_post", "roll_prior", "roll_pmean")
 MIX_L = (1, 2, 5, 10)
 RUNGS = BASE_RUNGS + tuple(f"mix_L{L}" for L in MIX_L)
+REFRESH = (5, 10, 15)
+PROBE_RUNGS = ("zero_z", "post_xwin", "post_sshuf", "post_tshuf") + tuple(f"refresh_{k}" for k in REFRESH)
 SUMS = ("kept_num", "kept_den", "n_car", "n_faded", "n_blob1", "n_split", "n_lost", "sq", "s", "sq_t", "s_t",
         "invented", "true_all", "arr_num", "arr_den", "lead_num", "lead_den", "n_lead", "n_lead_split")
 
@@ -255,6 +268,36 @@ def rungs(m, b, n, T, k, mix_L=MIX_L):
     return out
 
 
+@torch.no_grad()
+def probe_rungs(m, b, n, T, k, refresh=REFRESH, seed=0):
+    """-> dict probe rung -> list of (B, T, 64, 64) predictions. Stochastic per-step-latent models only."""
+    imgs, act, spd = b["images"], b["actions"], b["speed"]
+    B = imgs.shape[0]
+    g = torch.Generator().manual_seed(seed)
+    zp = m(imgs, act, spd, T, z_source="post")["z"]                 # (T, B, ...) posterior latents of roll_post
+
+    def given(zs):
+        return m(imgs, act, spd, T, z_source="given", z_seq=list(zs))["green"][:, :, 0].float()
+    out = {"zero_z": [m(imgs, act, spd, T, z_source="zero")["green"][:, :, 0].float()]}
+    out["post_xwin"] = [given(torch.roll(zp, 1, dims=1))]
+    if zp.dim() == 5:                                                # spatial z: (T, B, C, 8, 8)
+        perm = torch.randperm(64, generator=g).to(zp.device)
+        out["post_sshuf"] = [given(zp.flatten(3)[..., perm].view_as(zp))]
+    out["post_tshuf"] = [given(zp[torch.randperm(T, generator=g).to(zp.device)])]
+    for r in refresh:
+        out[f"refresh_{r}"] = [scheduled_rollout(m, b, n, T, lambda s, r=r: "post" if s == r else "prior")
+                               for _ in range(k)]
+    return out
+
+
+def report_steps(rung, T):
+    """Steps (1-based) printed for a rung: refresh rungs just before / just after their posterior step, and the end."""
+    if rung.startswith("refresh_"):
+        r = int(rung.split("_")[1])
+        return (r, r + 1, T)
+    return REPORT
+
+
 def summarize(acc, t):
     d = lambda a, b: a / b if b > 0 else float("nan")
     return dict(kept=d(acc["kept_num"][t], acc["kept_den"][t]), faded=d(acc["n_faded"][t], acc["n_car"][t]),
@@ -282,6 +325,7 @@ def main():
     p.add_argument("--min_px", type=int, default=3, help="smallest blob counted")
     p.add_argument("--min_area", type=float, default=4.0, help="px of true footprint for a car-step to be scored")
     p.add_argument("--out", default=None)
+    p.add_argument("--probes", action="store_true", help="also the probe rungs (zero / shuffled posterior latents, single refresh)")
     a = p.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     cfg = Config()
@@ -313,12 +357,16 @@ def main():
         m = WorldModel(WMConfig(**s["wm_cfg"])).to(dev).eval()
         m.load_state_dict(s["model"])
         ds = RounDWindows(a.cache, split, cfg, s["stats"], n_pred=T)
-        acc = {r: {key: np.zeros(T) for key in SUMS} for r in RUNGS}
+        probes = a.probes and not m.cfg.deterministic and not m.cfg.z_seq
+        names = RUNGS + (PROBE_RUNGS if probes else ())
+        acc = {r: {key: np.zeros(T) for key in SUMS} for r in names}
         for j in range(0, len(idx), a.batch):
             items = [ds[int(i)] for i in idx[j:j + a.batch]]
             b = {key: torch.stack([it[key] for it in items]).to(dev) for key in items[0]}
             torch.manual_seed(a.seed + j)
             out = rungs(m, b, n, T, a.k)
+            if probes:
+                out |= probe_rungs(m, b, n, T, a.k, seed=a.seed + j)
             for r, preds in out.items():
                 for pred in preds:
                     pred = pred.cpu().numpy()
@@ -330,12 +378,14 @@ def main():
         print(f"\n{name} ({'deterministic' if m.cfg.deterministic else 'stochastic'}, step {s.get('step', '?')})")
         print(f"{'rung':12s} {'time':>5s} {'kept':>6s} {'faded':>6s} {'split':>6s} {'lost':>6s} {'sharp':>6s} "
               f"{'invent':>7s} {'arriv':>6s} {'lead':>6s} {'l.split':>7s}")
-        for r in RUNGS:
+        for r in names:
+            if not acc[r]["n_car"].any():                            # rung not run for this model (e.g. sshuf, z_global)
+                continue
             for t in range(T):
                 sm = summarize(acc[r], t)
                 rows.append(dict(ckpt=name, rung=r, time_s=round((t + 1) * dt, 2), **sm,
                                  **{f"sum_{key}": acc[r][key][t] for key in SUMS}))
-                if t + 1 in REPORT:
+                if t + 1 in report_steps(r, T):
                     print(f"{r:12s} {(t + 1) * dt:4.1f}s {sm['kept']:6.2f} {sm['faded']:6.2f} {sm['split']:6.2f} "
                           f"{sm['lost']:6.2f} {sm['sharp']:6.2f} {sm['invented']:7.2f} {sm['arrivals']:6.2f} "
                           f"{sm['lead_kept']:6.2f} {sm['lead_split']:7.2f}")
