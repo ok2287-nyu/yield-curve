@@ -17,6 +17,9 @@ Per rollout step (0 = the end of the warm-up), averaged over windows:
     drawn     (decoded green with - without) inside the target's true footprint / its true area: how much of the car
               the picture still shows because the model saw it (1 = the whole car, 0 = as if never seen)
     kept      decoded green inside the target's true footprint / its true area, "with" run only
+    moved_now / moved_start   only targets whose true cell is >= 2 cells from their cell at the end of the warm-up:
+              share around the CURRENT cell vs around the START cell. The car ahead barely moves relative to the ego,
+              so dh_loc alone cannot tell "follows the car" from "stays where it was"; these can
 Reading: dh stays high while drawn falls -> the state holds the car, the decoder or the transition's readout loses
 it; both fall together -> the state itself forgets the car. Compare with a deterministic (stage-1) model.
 Writes removal_probe.csv (ckpt, step, means) next to the first checkpoint unless --out. Rendered rounD data:
@@ -156,7 +159,7 @@ def main():
         m = WorldModel(WMConfig(**s["wm_cfg"])).to(dev).eval()
         m.load_state_dict(s["model"])
         ds = RounDWindows(a.cache, split, cfg, s["stats"], n_pred=T)
-        acc = {k: [[] for _ in range(T + 1)] for k in ("dh", "dh_local", "drawn", "kept")}
+        acc = {k: [[] for _ in range(T + 1)] for k in ("dh", "dh_local", "drawn", "kept", "moved_now", "moved_start")}
         for j in range(0, len(jobs), a.batch):
             chunk = jobs[j:j + a.batch]
             items = [ds[w] for w, _, _ in chunk]
@@ -174,6 +177,10 @@ def main():
                     acc["dh"][t].append(np.linalg.norm(dh[bi, t]) / base if base > 0 else np.nan)
                     if dh.ndim == 5:
                         acc["dh_local"][t].append(local_share(dh[bi, t], tg["cells"][t]))
+                        c0, ct = tg["cells"][0], tg["cells"][t]
+                        if c0 is not None and ct is not None and max(abs(c0[0] - ct[0]), abs(c0[1] - ct[1])) >= 2:
+                            acc["moved_now"][t].append(local_share(dh[bi, t], ct))
+                            acc["moved_start"][t].append(local_share(dh[bi, t], c0))
                     if t > 0:
                         fp = tg["fps"][t - 1]
                         acc["drawn"][t].append(((g1[bi, t - 1] - g0[bi, t - 1]) * (fp > 0.1)).sum() / fp.sum())
@@ -181,13 +188,14 @@ def main():
         name = f"{os.path.basename(os.path.dirname(os.path.abspath(path)))}/{os.path.basename(path)}"
         kind = "deterministic" if m.cfg.deterministic else "stochastic, prior mean"
         print(f"\n{name} ({kind}, step {s.get('step', '?')}, {len(jobs)} targets)")
-        print(f"{'step':>4s} {'time':>5s} {'dh':>6s} {'dh_loc':>7s} {'drawn':>6s} {'kept':>6s}")
+        print(f"{'step':>4s} {'time':>5s} {'dh':>6s} {'dh_loc':>7s} {'drawn':>6s} {'kept':>6s}   moved: n  now  start")
         for t in range(T + 1):
             mean = {k: float(np.nanmean(v[t])) if len(v[t]) else float("nan") for k, v in acc.items()}
             rows.append(dict(ckpt=name, step=t, time_s=round(t * cfg.data.dt, 2), **mean, n=len(acc["dh"][t])))
             if t in REPORT:
                 print(f"{t:4d} {t * cfg.data.dt:4.1f}s {mean['dh']:6.2f} {mean['dh_local']:7.2f} "
-                      f"{mean['drawn']:6.2f} {mean['kept']:6.2f}")
+                      f"{mean['drawn']:6.2f} {mean['kept']:6.2f}   {len(acc['moved_now'][t]):8d} {mean['moved_now']:4.2f} "
+                      f"{mean['moved_start']:5.2f}")
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ckpts[0])), "removal_probe.csv")
     pd.DataFrame(rows).to_csv(out, index=False)
     print(f"\nwrote {out}  (dh_loc: 1 = all of the difference around the car, {9 / 64:.2f} = spread evenly)")
