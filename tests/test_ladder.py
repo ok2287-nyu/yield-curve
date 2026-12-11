@@ -9,7 +9,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from ladder import RUNGS, SUMS, owner_map, rungs, scheduled_rollout, score_step, summarize, window_geometry
+from ladder import (PROBE_RUNGS, REFRESH, RUNGS, SUMS, owner_map, probe_rungs, report_steps, rungs, scheduled_rollout,
+                    score_step, summarize, window_geometry)
 from roundabout_wm.config import Config
 from roundabout_wm.models.world_model import WMConfig, WorldModel
 
@@ -148,3 +149,29 @@ def test_scheduled_rollout_matches_forward():
 if __name__ == "__main__":
     for f in [v for k, v in dict(globals()).items() if k.startswith("test_")]:
         f(); print("ok", f.__name__)
+
+
+def test_probe_rungs_shapes_and_replayed_posterior_matches_roll_post():
+    """Replaying roll_post's own latents (z_source="given") reproduces roll_post exactly (eval mode), so the shuffled
+    rungs differ from it only through the shuffle; spatial shuffle only for spatial latents."""
+    cfg = Config()
+    n, T = cfg.data.n_cond, 16
+    g = torch.Generator().manual_seed(0)
+    b = {"images": (torch.rand(3, n + T, 3, 64, 64, generator=g) > 0.9).float(),
+         "actions": torch.randn(3, n + T - 1, 2, generator=g), "speed": torch.randn(3, n + T, 1, generator=g)}
+    for kw in ({}, {"z_global": 8}):
+        torch.manual_seed(0)
+        m = WorldModel(WMConfig(n_cond=n, **kw)).eval()
+        out = probe_rungs(m, b, n, T, k=2, refresh=(5, 10))
+        want = {"zero_z", "post_xwin", "post_tshuf", "refresh_5", "refresh_10"} | (set() if kw else {"post_sshuf"})
+        assert set(out) == want, (kw, set(out))
+        for r, preds in out.items():
+            for p in preds:
+                assert p.shape == (3, T, 64, 64), (kw, r, p.shape)
+        with torch.no_grad():
+            o = m(b["images"], b["actions"], b["speed"], T, z_source="post")
+            replay = m(b["images"], b["actions"], b["speed"], T, z_source="given", z_seq=list(o["z"]))["green"]
+        assert torch.allclose(o["green"], replay, atol=1e-5)
+        assert not torch.allclose(out["post_xwin"][0], o["green"][:, :, 0].float())
+    assert set(PROBE_RUNGS) >= {f"refresh_{r}" for r in REFRESH}
+    assert report_steps("refresh_10", 20) == (10, 11, 20) and report_steps("roll_prior", 20) == (1, 5, 10, 20)
