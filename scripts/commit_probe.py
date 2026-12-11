@@ -201,7 +201,7 @@ def main():
             pmean = scheduled_rollout(m, b, n, T, lambda s_: "pmean")
             post = scheduled_rollout(m, b, n, T, lambda s_: "post")
             samples, pmean, post = (x.clamp(0, 1).cpu().numpy() for x in (samples, pmean, post))
-            for bi, (_, fps, regs, kind) in enumerate(chunk):
+            for bi, (win_id, fps, regs, kind) in enumerate(chunk):
                 cents, truths = [], []
                 for t in range(T):
                     sc = step_scores(samples[bi, :, t], fps[t], regs[t], mpp)
@@ -212,7 +212,7 @@ def main():
                     vb = float(((c - c.mean(0)) ** 2).sum(1).mean())
                     vw = float(sc["Vw"].mean())
                     per[t].append(dict(
-                        kind=kind, C=sc["C"].mean(), C_pmean=pm["C"][0], C_post=po["C"][0], dC=sc["C"].mean() - av["C"][0],
+                        window=win_id, kind=kind, C=sc["C"].mean(), C_pmean=pm["C"][0], C_post=po["C"][0], dC=sc["C"].mean() - av["C"][0],
                         Q=sc["Q"].mean(),
                         Vb=vb, Vw=vw, Vt=sc["Vt"], rho=vb / (vb + vw + 1e-9),
                         kept=sc["kept"].mean(), kept_pmean=pm["kept"][0], kept_post=po["kept"][0],
@@ -227,7 +227,7 @@ def main():
     name = f"{os.path.basename(os.path.dirname(os.path.abspath(a.ckpt)))}/{os.path.basename(a.ckpt)}"
     rows = []
     for t in range(T):
-        d = pd.DataFrame(per[t]).drop(columns="kind").mean().to_dict()
+        d = pd.DataFrame(per[t]).drop(columns=["kind", "window"]).mean().to_dict()
         rows.append(dict(step=t + 1, time_s=round((t + 1) * cfg.data.dt, 2), n=len(per[t]), **d))
     df = pd.DataFrame(rows)
     ok = [k for k in ORACLE_K if k <= a.k]
@@ -251,7 +251,7 @@ def main():
     print(f"{'kind':>8s} {'n':>4s} {'C samp':>7s} {'C post':>7s} {'dC':>6s} {'Vb':>6s} {'Vw-Vt':>6s} {'rho_adj':>8s} "
           f"{'samp':>6s} " + " ".join(f"{'best' + str(k):>6s}" for k in ok) + f" {'minFDE':>7s}")
     for kind, g in last.groupby("kind"):
-        mg = g.drop(columns="kind").mean()
+        mg = g.drop(columns=["kind", "window"]).mean()
         ex = max(0.0, mg.Vw - mg.Vt)
         print(f"{kind:>8s} {len(g):4d} {mg.C:7.2f} {mg.C_post:7.2f} {mg.dC:6.3f} {mg.Vb:6.1f} {ex:6.1f} "
               f"{mg.Vb / (mg.Vb + ex + 1e-9):8.2f} {mg.kept:6.2f} " + " ".join(f"{mg[f'oracle{k}']:6.2f}" for k in ok)
@@ -262,7 +262,9 @@ def main():
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ckpt)), "commit_probe.csv")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     df.assign(minADE=ta[:, 0].mean(), ES_traj=ta[:, 1].mean()).to_csv(out, index=False)
-    print(f"wrote {out}")
+    cars_out = out[:-4] + "_cars.csv" if out.endswith(".csv") else out + "_cars.csv"
+    last.assign(minADE=ta[:, 0], ES_traj=ta[:, 1]).to_csv(cars_out, index=False)
+    print(f"wrote {out} and {cars_out} (one row per car at {T * cfg.data.dt:.0f} s, keyed by window: pair models on it)")
 
 
 if __name__ == "__main__":
