@@ -67,5 +67,5 @@ def test_end_to_end_on_a_fake_recording():
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
     d = pd.read_csv(os.path.join(os.path.dirname(ck), "state_probe.csv"))
     assert len(d) == cfg.data.n_pred
-    for c in ("decoder_kept", "lin_prior_kept", "conv_post_kept", "hnorm_prior"):
+    for c in ("decoder@prior_kept", "lin_prior@prior_kept", "conv_mixed@post_kept", "d_refresh", "hn_prior"):
         assert d[c].notna().all(), c
