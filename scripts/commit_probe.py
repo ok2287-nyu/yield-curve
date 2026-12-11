@@ -150,6 +150,8 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--assoc_m", type=float, default=8.0, help="association region: within this many m of the car")
     p.add_argument("--min_area", type=float, default=4.0)
+    p.add_argument("--sample_every", type=int, default=1,
+                   help="draw a prior sample only every N steps and use the prior mean in between (1 = every step)")
     p.add_argument("--out", default=None)
     a = p.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -187,7 +189,8 @@ def main():
         sp[0] = sp[1] if len(sp) > 1 else 0.0
         jobs.append((int(i), np.stack(fps), np.stack(regions), car_kind(sp, cars[ti]["lead"], n)))
     print(f"{len(idx)} {a.split} windows | {len(jobs)} target cars | K = {a.k} prior samples | association region "
-          f"{a.assoc_m:.0f} m")
+          f"{a.assoc_m:.0f} m" + (f" | prior sampled every {a.sample_every} steps, mean in between"
+                                   if a.sample_every > 1 else ""))
 
     per = {t: [] for t in range(T)}                          # per step: list of per-car dicts
     traj = []                                                # per car: (minADE, ES_traj)
@@ -197,7 +200,8 @@ def main():
             items = [ds[w] for w, _, _, _ in chunk]
             b = {k: torch.stack([it[k] for it in items]).to(dev) for k in items[0]}
             torch.manual_seed(a.seed + j)
-            samples = torch.stack([scheduled_rollout(m, b, n, T, lambda s_: "prior") for _ in range(a.k)], 1)
+            src = lambda s_: "prior" if s_ % a.sample_every == 0 else "pmean"
+            samples = torch.stack([scheduled_rollout(m, b, n, T, src) for _ in range(a.k)], 1)
             pmean = scheduled_rollout(m, b, n, T, lambda s_: "pmean")
             post = scheduled_rollout(m, b, n, T, lambda s_: "post")
             samples, pmean, post = (x.clamp(0, 1).cpu().numpy() for x in (samples, pmean, post))
