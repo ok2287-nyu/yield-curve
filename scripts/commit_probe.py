@@ -18,6 +18,13 @@ slid over the region to find where the sample draws the most car:
     calibration  energy score (m) of the box centres at that step (lower is better)
     missing      share of samples drawing under 20 % of the car's area in the region (counted, never dropped: the
                  box centre is still defined, so FDE / ES include them)
+    gap          dC = mean C of the samples - C of their AVERAGE picture (not the prior-mean rollout): a working
+                 stochastic model has sharp samples whose average is blurry (dC > 0, larger where the future is uncertain)
+Aggregate ratios at print time: rho_agg = mean Vb / (mean Vb + mean Vw) and the extent-adjusted
+rho_adj = mean Vb / (mean Vb + max(0, mean Vw - mean Vt)) (the per-car mean "rho" column is kept for reference).
+At 4 s everything is also split by kind of car (diversity should grow only where the future is uncertain):
+    parked   under 0.5 m/s for the whole window          starter  under 0.5 m/s at the end of the warm-up, then moves
+    lead     the car ahead (moving)                       moving   any other moving car
 Whole trajectory: minADE (one sample for all 20 steps) and the trajectory energy score (20 centres concatenated).
 Reading (4 s): oracle rises with K and C high -> samples explore plausible positions; C high, oracle flat -> they
 commit with poor coverage or bias; oracle rises, C low -> some diversity but each sample still hedges; oracle flat,
@@ -86,6 +93,15 @@ def energy_score(points, truth):
         return float(a)
     d = sum(np.linalg.norm(P[i] - P[j]) for i in range(K) for j in range(i + 1, K))
     return float(a - d / (K * (K - 1)))
+
+
+def car_kind(speeds, lead, n):
+    """speeds (n+T,) m/s of one car over the window; n warm-up frames. -> parked / starter / lead / moving."""
+    if speeds.max() < 0.5:
+        return "parked"
+    if speeds[n - 1] < 0.5 and speeds[n:].max() > 1.0:
+        return "starter"
+    return "lead" if lead else "moving"
 
 
 def car_kernel(fp):
@@ -166,7 +182,10 @@ def main():
             others = render_poses([pose(j, o) for o in win[j].index if o != tid], st[j], rc)
             reg = (cv2.dilate((fp > 0.1).astype(np.uint8), kernel) > 0) & ~(others > 0.1)
             fps.append(fp); regions.append(reg | (fp > 0.1))
-        jobs.append((int(i), np.stack(fps), np.stack(regions)))
+        path = np.array([pose(j, tid)[:2] if tid in win[j].index else (np.nan, np.nan) for j in range(n + T)])
+        sp = np.nan_to_num(np.r_[0.0, np.linalg.norm(np.diff(path, axis=0), axis=1)] / cfg.data.dt)
+        sp[0] = sp[1] if len(sp) > 1 else 0.0
+        jobs.append((int(i), np.stack(fps), np.stack(regions), car_kind(sp, cars[ti]["lead"], n)))
     print(f"{len(idx)} {a.split} windows | {len(jobs)} target cars | K = {a.k} prior samples | association region "
           f"{a.assoc_m:.0f} m")
 
@@ -175,24 +194,26 @@ def main():
     with torch.no_grad():
         for j in range(0, len(jobs), a.batch):
             chunk = jobs[j:j + a.batch]
-            items = [ds[w] for w, _, _ in chunk]
+            items = [ds[w] for w, _, _, _ in chunk]
             b = {k: torch.stack([it[k] for it in items]).to(dev) for k in items[0]}
             torch.manual_seed(a.seed + j)
             samples = torch.stack([scheduled_rollout(m, b, n, T, lambda s_: "prior") for _ in range(a.k)], 1)
             pmean = scheduled_rollout(m, b, n, T, lambda s_: "pmean")
             post = scheduled_rollout(m, b, n, T, lambda s_: "post")
             samples, pmean, post = (x.clamp(0, 1).cpu().numpy() for x in (samples, pmean, post))
-            for bi, (_, fps, regs) in enumerate(chunk):
+            for bi, (_, fps, regs, kind) in enumerate(chunk):
                 cents, truths = [], []
                 for t in range(T):
                     sc = step_scores(samples[bi, :, t], fps[t], regs[t], mpp)
                     pm = step_scores(pmean[bi, t][None], fps[t], regs[t], mpp)
+                    av = step_scores(samples[bi, :, t].mean(0)[None], fps[t], regs[t], mpp)
                     po = step_scores(post[bi, t][None], fps[t], regs[t], mpp)
                     c = sc["centre"]
                     vb = float(((c - c.mean(0)) ** 2).sum(1).mean())
                     vw = float(sc["Vw"].mean())
                     per[t].append(dict(
-                        C=sc["C"].mean(), C_pmean=pm["C"][0], C_post=po["C"][0], Q=sc["Q"].mean(),
+                        kind=kind, C=sc["C"].mean(), C_pmean=pm["C"][0], C_post=po["C"][0], dC=sc["C"].mean() - av["C"][0],
+                        Q=sc["Q"].mean(),
                         Vb=vb, Vw=vw, Vt=sc["Vt"], rho=vb / (vb + vw + 1e-9),
                         kept=sc["kept"].mean(), kept_pmean=pm["kept"][0], kept_post=po["kept"][0],
                         **{f"oracle{k}": expected_max(sc["kept"], k) for k in ORACLE_K if k <= a.k},
@@ -206,23 +227,35 @@ def main():
     name = f"{os.path.basename(os.path.dirname(os.path.abspath(a.ckpt)))}/{os.path.basename(a.ckpt)}"
     rows = []
     for t in range(T):
-        d = pd.DataFrame(per[t]).mean().to_dict()
+        d = pd.DataFrame(per[t]).drop(columns="kind").mean().to_dict()
         rows.append(dict(step=t + 1, time_s=round((t + 1) * cfg.data.dt, 2), n=len(per[t]), **d))
     df = pd.DataFrame(rows)
     ok = [k for k in ORACLE_K if k <= a.k]
     print(f"\n{name}: {len(jobs)} target cars")
     print("commitment (C: best car-sized box fill; Q: share of the region's occupancy in that box) and diversity (m^2)")
-    print(f"{'time':>5s} {'C samp':>7s} {'C pmean':>8s} {'C post':>7s} {'Q samp':>7s} {'Vb':>6s} {'Vw':>6s} "
-          f"{'Vt':>5s} {'rho':>5s} {'missing':>8s}")
+    print(f"{'time':>5s} {'C samp':>7s} {'C pmean':>8s} {'C post':>7s} {'dC':>6s} {'Q samp':>7s} {'Vb':>6s} {'Vw':>6s} "
+          f"{'Vt':>5s} {'rho':>5s} {'rho_agg':>8s} {'rho_adj':>8s} {'missing':>8s}")
     for _, r_ in df[df.step.isin(REPORT)].iterrows():
-        print(f"{r_.time_s:4.1f}s {r_.C:7.2f} {r_.C_pmean:8.2f} {r_.C_post:7.2f} {r_.Q:7.2f} {r_.Vb:6.1f} "
-              f"{r_.Vw:6.1f} {r_.Vt:5.1f} {r_.rho:5.2f} {r_.missing:8.2f}")
+        agg = r_.Vb / (r_.Vb + r_.Vw + 1e-9)
+        adj = r_.Vb / (r_.Vb + max(0.0, r_.Vw - r_.Vt) + 1e-9)
+        print(f"{r_.time_s:4.1f}s {r_.C:7.2f} {r_.C_pmean:8.2f} {r_.C_post:7.2f} {r_.dC:6.3f} {r_.Q:7.2f} {r_.Vb:6.1f} "
+              f"{r_.Vw:6.1f} {r_.Vt:5.1f} {r_.rho:5.2f} {agg:8.2f} {adj:8.2f} {r_.missing:8.2f}")
     print("accuracy (kept on the exact footprint; oracle = best of k samples) and calibration (m)")
     print(f"{'time':>5s} {'pmean':>6s} {'samp':>6s} " + " ".join(f"{'best' + str(k):>6s}" for k in ok) +
           f" {'post':>6s} {'minFDE':>7s} {'ES':>6s}")
     for _, r_ in df[df.step.isin(REPORT)].iterrows():
         print(f"{r_.time_s:4.1f}s {r_.kept_pmean:6.2f} {r_.kept:6.2f} " +
               " ".join(f"{r_[f'oracle{k}']:6.2f}" for k in ok) + f" {r_.kept_post:6.2f} {r_.minFDE:7.2f} {r_.ES:6.2f}")
+    last = pd.DataFrame(per[T - 1])
+    print(f"by kind of car at {T * cfg.data.dt:.0f} s:")
+    print(f"{'kind':>8s} {'n':>4s} {'C samp':>7s} {'C post':>7s} {'dC':>6s} {'Vb':>6s} {'Vw-Vt':>6s} {'rho_adj':>8s} "
+          f"{'samp':>6s} " + " ".join(f"{'best' + str(k):>6s}" for k in ok) + f" {'minFDE':>7s}")
+    for kind, g in last.groupby("kind"):
+        mg = g.drop(columns="kind").mean()
+        ex = max(0.0, mg.Vw - mg.Vt)
+        print(f"{kind:>8s} {len(g):4d} {mg.C:7.2f} {mg.C_post:7.2f} {mg.dC:6.3f} {mg.Vb:6.1f} {ex:6.1f} "
+              f"{mg.Vb / (mg.Vb + ex + 1e-9):8.2f} {mg.kept:6.2f} " + " ".join(f"{mg[f'oracle{k}']:6.2f}" for k in ok)
+              + f" {mg.minFDE:7.2f}")
     ta = np.array(traj)
     print(f"whole 4 s trajectory: minADE {ta[:, 0].mean():.2f} m, trajectory energy score {ta[:, 1].mean():.2f} m "
           f"(box centres, one sample for all steps)")
