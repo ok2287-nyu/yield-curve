@@ -62,3 +62,61 @@ def test_commit_probe_sparse_sampling_runs():
                         "--data_dir", S["raw"], "--ckpt", S["ck"], "--n_windows", "4", "--k", "2", "--batch", "4",
                         "--sample_every", "5", "--out", out], capture_output=True, text=True, cwd=S["root"])
     assert r.returncode == 0 and "every 5 steps" in r.stdout, r.stdout[-1500:] + r.stderr[-2000:]
+
+
+def test_oracle_targets_and_latent_distillation():
+    """oracle_targets.py writes per-shard u (zeros off the free steps); --targets trains only the mu half and
+    prints the held-out R^2."""
+    S = _setup()
+    td = os.path.join(S["root"], "targets")
+    for shard in (0, 1):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "oracle_targets.py"), "--cache", S["cache"],
+                            "--ckpt", S["ck"], "--out_dir", td, "--n_windows", "8", "--shard", str(shard),
+                            "--n_shards", "2", "--variant", "second", "--iters", "3", "--batch", "4"],
+                           capture_output=True, text=True, cwd=S["root"])
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    t0 = torch.load(os.path.join(td, "targets_00.pt"))
+    t1 = torch.load(os.path.join(td, "targets_01.pt"))
+    assert len(set(t0["idx"].tolist()) & set(t1["idx"].tolist())) == 0
+    u = t0["u"].float()
+    T = u.shape[1]
+    off = [k for k in range(T) if k % 5]
+    assert u[:, off].abs().max() == 0 and u[:, [0]].abs().max() > 0
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "train_prior_mean.py"), "--cache", S["cache"],
+                        "--ckpt", S["ck"], "--run", "e1b", "--runs_dir", os.path.join(S["root"], "runs"),
+                        "--targets", td, "--holdout", "0.25", "--steps", "4", "--batch", "2", "--workers", "0",
+                        "--val_every", "2", "--val_windows", "4", "--lr", "1e-2"],
+                       capture_output=True, text=True, cwd=S["root"])
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    assert "held-out R^2" in r.stdout
+    old = torch.load(S["ck"], map_location="cpu")
+    new = torch.load(os.path.join(S["root"], "runs", "e1b", "last.pt"), map_location="cpu")
+    assert new["e1mu"]["mode"] == "B"
+    for k, v in old["model"].items():
+        w = new["model"][k]
+        if k.startswith("prior.out."):
+            half = v.shape[0] // 2
+            assert not torch.equal(v[:half], w[:half]) and torch.equal(v[half:], w[half:]), k
+        else:
+            assert torch.equal(v, w), k
+
+
+def test_distil_loss_is_zero_when_the_mean_already_predicts_the_targets():
+    from train_prior_mean import distil_loss
+    import copy
+    from roundabout_wm.config import Config
+    cfg = Config()
+    n, T = cfg.data.n_cond, 3
+    g = torch.Generator().manual_seed(0)
+    torch.manual_seed(0)
+    m = WorldModel(WMConfig(n_cond=n)).eval()
+    b = {"images": (torch.rand(2, n + T, 3, 64, 64, generator=g) > 0.9).float(),
+         "actions": torch.randn(2, n + T - 1, 2, generator=g), "speed": torch.randn(2, n + T, 1, generator=g)}
+    with torch.no_grad():
+        zs = m.prior(m.warmup(m.encode(b["images"][:, :n]), b["actions"], b["speed"])[0])[0].shape[1:]
+    b["u_star"] = torch.zeros(2, T, *zs)
+    loss, base = distil_loss(m, copy.deepcopy(m.prior), b, n, T)
+    assert loss.item() < 1e-10 and base.item() == 0
+    b["u_star"] = torch.ones(2, T, *zs)
+    loss, base = distil_loss(m, copy.deepcopy(m.prior), b, n, T)
+    assert abs(loss.item() - 1) < 1e-5 and abs(base.item() - 1) < 1e-6
