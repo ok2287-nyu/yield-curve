@@ -13,6 +13,16 @@ proposed for the first diagnostic. Train split only; validation prints the prior
 validation windows. Saves runs/<run>/last.pt in the usual checkpoint format, so every probe runs on it unchanged.
 Expect mean dynamics to sharpen for predictable cars and possibly blur ambiguous ones (MSE averages futures):
 evaluate with commit_probe.py / noise_probe.py / latent_oracle.py, parked cars first.
+
+E1-mu-B (--targets DIR, from oracle_targets.py): same trainable parameters, but the loss is in LATENT space, not
+pixels. Each target window is rolled out along the ORACLE's trajectory (frozen original prior, z_t = mu_old + sigma_old
+* u*_t, no gradient), and at every step the new mean is regressed onto the oracle's latent:
+    loss = mean_t || (mu(h_t) - mu_old(h_t)) / sigma_old(h_t) - u*_t ||^2
+(the oracle's nudge in units of the old prior's sigma; no lam needed). E1-mu-A showed that pixel MSE on a prior-mean
+rollout teaches the mean to fade uncertain cars; averaging latents is not averaging pixels, which is the question here.
+It prints R^2 = 1 - loss / mean(u*^2) on train batches and on held-out target windows (--holdout): the share of the
+oracle's nudges the state can predict. Caveats: teacher forcing (states come from the oracle trajectory, not the
+new prior's own rollout); multimodal nudges are still averaged, in latent space.
 """
 import argparse
 import copy
@@ -70,6 +80,49 @@ def pmean_loss(m, old_prior, b, n, T, lam):
     return mse + lam * reg, mse, reg
 
 
+def load_targets(d):
+    """All targets_*.pt shards in d -> (dataset indices (N,), u* (N, T, z_ch, 8, 8) float16, the shards' metadata)."""
+    fs = sorted(f for f in os.listdir(d) if f.startswith("targets_") and f.endswith(".pt"))
+    if not fs:
+        raise SystemExit(f"no targets_*.pt in {d}")
+    parts = [torch.load(os.path.join(d, f), map_location="cpu") for f in fs]
+    if len({p["split"] for p in parts}) != 1 or parts[0]["split"] != "train":
+        raise SystemExit("targets must all come from the train split")
+    return torch.cat([p["idx"] for p in parts]), torch.cat([p["u"] for p in parts]), parts[0]
+
+
+class TargetWindows(torch.utils.data.Dataset):
+    """Windows of ds with their oracle latents attached as "u_star" (T, z_ch, 8, 8)."""
+
+    def __init__(self, ds, idx, u):
+        self.ds, self.idx, self.u = ds, idx, u
+
+    def __len__(self):
+        return len(self.idx)
+
+    def __getitem__(self, j):
+        return dict(self.ds[int(self.idx[j])], u_star=self.u[j].float())
+
+
+def distil_loss(m, old_prior, b, n, T):
+    """Regress the new mean onto the oracle latents along the oracle's trajectory. -> (loss, mean u*^2)."""
+    imgs, act, spd, us = b["images"], b["actions"], b["speed"], b["u_star"]
+    hs, mu0s, sd0s = [], [], []
+    with torch.no_grad():
+        h, _ = m.warmup(m.encode(imgs[:, :n]), act, spd)
+        prev = imgs[:, n - 1, GREEN:GREEN + 1]
+        for k in range(T):
+            i = n - 1 + k
+            mu0, lv0 = old_prior(h)
+            sd0 = (0.5 * lv0).exp()
+            hs.append(h); mu0s.append(mu0); sd0s.append(sd0)
+            h, prev = m.rollout_step(h, mu0 + sd0 * us[:, k], act[:, i], spd[:, i], None, prev)
+    H, mu0, sd0 = (torch.cat(x) for x in (hs, mu0s, sd0s))           # (T*B, ...), step-major
+    target = us.transpose(0, 1).reshape(mu0.shape)
+    pred = (m.prior(H)[0] - mu0) / sd0
+    return ((pred - target) ** 2).mean(), (target ** 2).mean()
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cache", required=True)
@@ -85,6 +138,8 @@ def main():
     p.add_argument("--val_every", type=int, default=250)
     p.add_argument("--val_windows", type=int, default=256)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--targets", default=None, help="E1-mu-B: directory of oracle_targets.py shards (latent-space loss)")
+    p.add_argument("--holdout", type=float, default=0.1, help="E1-mu-B: share of target windows held out for R^2")
     a = p.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.manual_seed(a.seed)
@@ -106,6 +161,21 @@ def main():
     loader = DataLoader(tr, batch_size=a.batch, shuffle=True, num_workers=a.workers, drop_last=True,
                         generator=torch.Generator().manual_seed(a.seed))
     vloader = DataLoader(Subset(va, vidx), batch_size=a.batch, shuffle=False, num_workers=a.workers)
+    hloader = None
+    if a.targets:
+        tidx, tu, meta = load_targets(a.targets)
+        if tu.shape[1] != T:
+            raise SystemExit(f"targets have {tu.shape[1]} steps, horizon is {T}")
+        perm = torch.from_numpy(np.random.default_rng(a.seed).permutation(len(tidx)))
+        nh = int(round(a.holdout * len(tidx)))
+        hold, fit = perm[:nh], perm[nh:]
+        loader = DataLoader(TargetWindows(tr, tidx[fit], tu[fit]), batch_size=a.batch, shuffle=True,
+                            num_workers=a.workers, drop_last=True, generator=torch.Generator().manual_seed(a.seed))
+        if nh:
+            hloader = DataLoader(TargetWindows(tr, tidx[hold], tu[hold]), batch_size=a.batch, shuffle=False,
+                                 num_workers=a.workers)
+        print(f"E1-mu-B targets: {len(tidx)} train windows from {meta['ckpt']} (variant {meta['variant']}, "
+              f"{meta['iters']} iters) | {len(fit)} fit, {nh} held out")
     out_dir = os.path.join(a.runs_dir, a.run)
     os.makedirs(out_dir, exist_ok=True)
     json.dump(vars(a) | {"start_ckpt": a.ckpt}, open(os.path.join(out_dir, "args.json"), "w"), indent=1)
@@ -119,21 +189,44 @@ def main():
                 tot += pmean_loss(m, old_prior, b, n, T, a.lam)[1].item() * len(b["images"]); cnt += len(b["images"])
         return tot / cnt
 
+    def holdout_r2():
+        if hloader is None:
+            return float("nan")
+        se, base = 0.0, 0.0
+        with torch.no_grad():
+            for b in hloader:
+                b = {k: v.to(dev) for k, v in b.items()}
+                l, b0 = distil_loss(m, old_prior, b, n, T)
+                se += l.item() * len(b["images"]); base += b0.item() * len(b["images"])
+        return 1 - se / base
+
     print(f"E1-mu from {a.ckpt}: {sum(q.numel() for q in params)} params in the prior's output layer, gradients to the "
           f"mu half only | horizon {T} | lam {a.lam} | lr {a.lr} | {dev}")
-    print(f"step 0 | val prior-mean mse {validate():.5f}")
+    def report(step):
+        r2 = f" | held-out R^2 {holdout_r2():.3f}" if a.targets else ""
+        print(f"step {step} | val prior-mean mse {validate():.5f}{r2}")
+
+    report(0)
     step, t0 = 0, time.time()
     while step < a.steps:
         for b in loader:
             b = {k: v.to(dev) for k, v in b.items()}
-            loss, mse, reg = pmean_loss(m, old_prior, b, n, T, a.lam)
+            if a.targets:
+                loss, base = distil_loss(m, old_prior, b, n, T)
+            else:
+                loss, mse, reg = pmean_loss(m, old_prior, b, n, T, a.lam)
             opt.zero_grad(); loss.backward(); opt.step()
             step += 1
             if step % 50 == 0:
-                print(f"step {step} | mse {mse.item():.5f} reg {reg.item():.4f} | {(time.time() - t0) / step:.2f} s/step")
+                rate = f"{(time.time() - t0) / step:.2f} s/step"
+                if a.targets:
+                    print(f"step {step} | latent mse {loss.item():.4f} (u*^2 {base.item():.4f}, "
+                          f"R^2 {1 - loss.item() / base.item():.3f}) | {rate}")
+                else:
+                    print(f"step {step} | mse {mse.item():.5f} reg {reg.item():.4f} | {rate}")
             if step % a.val_every == 0 or step == a.steps:
-                print(f"step {step} | val prior-mean mse {validate():.5f}")
-                torch.save(dict(s, model=m.state_dict(), step=s.get("step", 0), e1mu=dict(vars(a), steps_done=step)),
+                report(step)
+                torch.save(dict(s, model=m.state_dict(), step=s.get("step", 0), e1mu=dict(vars(a), steps_done=step, mode="B" if a.targets else "A")),
                            os.path.join(out_dir, "last.pt"))
             if step >= a.steps:
                 break

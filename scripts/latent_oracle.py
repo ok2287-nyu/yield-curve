@@ -69,10 +69,10 @@ def rollout_u(m, b, n, T, u, free):
     return torch.stack(out, 1)[:, :, 0].float()
 
 
-def optimise(m, b, n, T, free, iters, lr, lam):
-    """-> (greens after optimisation (B, T, 64, 64), mean |u| over free steps per window (B,))."""
+def fit_u(m, b, n, T, free, iters, lr, lam):
+    """Optimise the normalised latents u against the true future (whole frame). -> (u (T, B, *zshape) detached, with
+    the rows outside `free` set to 0, i.e. the prior mean; greens after optimisation (B, T, 64, 64), clamped)."""
     truth = b["images"][:, n:n + T, GREEN].float()
-    B = truth.shape[0]
     with torch.no_grad():
         zs = m.prior_params(m.warmup(m.encode(b["images"][:, :n]), b["actions"], b["speed"])[0])[0].shape
     u = torch.zeros((T,) + tuple(zs), device=truth.device, requires_grad=True)
@@ -85,8 +85,16 @@ def optimise(m, b, n, T, free, iters, lr, lam):
         opt.zero_grad(); loss.backward(); opt.step()
     with torch.no_grad():
         g = rollout_u(m, b, n, T, u, free).clamp(0, 1)
-        mag = u[free].abs().flatten(2).mean(2).mean(0)             # (B,)
-    return g, mag
+        keep = torch.zeros(T, dtype=torch.bool, device=u.device)
+        keep[free] = True
+        u = torch.where(keep.view(-1, *([1] * (u.dim() - 1))), u, torch.zeros_like(u)).detach()
+    return u, g
+
+
+def optimise(m, b, n, T, free, iters, lr, lam):
+    """-> (greens after optimisation (B, T, 64, 64), mean |u| over free steps per window (B,))."""
+    u, g = fit_u(m, b, n, T, free, iters, lr, lam)
+    return g, u[free].abs().flatten(2).mean(2).mean(0)
 
 
 def main():
