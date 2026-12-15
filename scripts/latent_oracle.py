@@ -97,11 +97,43 @@ def optimise(m, b, n, T, free, iters, lr, lam):
     return g, u[free].abs().flatten(2).mean(2).mean(0)
 
 
-def main():
-    from commit_probe import car_kind, step_scores
+def target_jobs(ds, idx, split, cfg, cache, data_dir, assoc_m=8.0, min_area=4.0):
+    """For each window with a target car (removal_probe.pick_target): (window, true footprints (T, 64, 64),
+    association regions (T, 64, 64) bool, kind). Shared with ts_diag.py."""
+    from commit_probe import car_kind
     from ladder import render_poses, window_geometry
     from leakage import WindowTracks
     from removal_probe import pick_target
+    n, T, rc = cfg.data.n_cond, cfg.data.n_pred, cfg.render
+    tracks = WindowTracks(SimpleNamespace(cfg=cfg, ds=ds, rec_ids=split), cache, data_dir)
+    r = int(round(assoc_m / rc.m_per_px))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    jobs = []
+    for i in idx:
+        win, st = tracks.window(int(i))
+        _, cars = window_geometry(win, st, cfg, None, tol=0, dilate=0)
+        present = set.intersection(*[set(win[j].index) for j in range(n)])
+        ti = pick_target(cars, present, min_area)
+        if ti is None:
+            continue
+        tid = cars[ti]["id"]
+        pose = lambda j, t_: tuple(win[j].loc[t_, ["x", "y", "heading", "length", "width"]])
+        fps, regions = [], []
+        for t in range(T):
+            j = n + t
+            fp = render_poses([pose(j, tid)], st[j], rc)
+            others = render_poses([pose(j, o) for o in win[j].index if o != tid], st[j], rc)
+            regions.append(((cv2.dilate((fp > 0.1).astype(np.uint8), kernel) > 0) & ~(others > 0.1)) | (fp > 0.1))
+            fps.append(fp)
+        path = np.array([pose(j, tid)[:2] if tid in win[j].index else (np.nan, np.nan) for j in range(n + T)])
+        sp = np.nan_to_num(np.r_[0.0, np.linalg.norm(np.diff(path, axis=0), axis=1)] / cfg.data.dt)
+        sp[0] = sp[1]
+        jobs.append((int(i), np.stack(fps), np.stack(regions), car_kind(sp, cars[ti]["lead"], n)))
+    return jobs
+
+
+def main():
+    from commit_probe import step_scores
     p = argparse.ArgumentParser()
     p.add_argument("--cache", required=True)
     p.add_argument("--data_dir", required=True)
@@ -132,30 +164,7 @@ def main():
         q.requires_grad_(False)
     ds = RounDWindows(a.cache, split, cfg, s["stats"], n_pred=T)
     idx = np.sort(np.random.default_rng(a.seed).choice(len(ds), min(a.n_windows, len(ds)), replace=False))
-    tracks = WindowTracks(SimpleNamespace(cfg=cfg, ds=ds, rec_ids=split), a.cache, a.data_dir)
-    r = int(round(a.assoc_m / rc.m_per_px))
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
-    jobs = []
-    for i in idx:
-        win, st = tracks.window(int(i))
-        _, cars = window_geometry(win, st, cfg, None, tol=0, dilate=0)
-        present = set.intersection(*[set(win[j].index) for j in range(n)])
-        ti = pick_target(cars, present, a.min_area)
-        if ti is None:
-            continue
-        tid = cars[ti]["id"]
-        pose = lambda j, t_: tuple(win[j].loc[t_, ["x", "y", "heading", "length", "width"]])
-        fps, regions = [], []
-        for t in range(T):
-            j = n + t
-            fp = render_poses([pose(j, tid)], st[j], rc)
-            others = render_poses([pose(j, o) for o in win[j].index if o != tid], st[j], rc)
-            regions.append(((cv2.dilate((fp > 0.1).astype(np.uint8), kernel) > 0) & ~(others > 0.1)) | (fp > 0.1))
-            fps.append(fp)
-        path = np.array([pose(j, tid)[:2] if tid in win[j].index else (np.nan, np.nan) for j in range(n + T)])
-        sp = np.nan_to_num(np.r_[0.0, np.linalg.norm(np.diff(path, axis=0), axis=1)] / cfg.data.dt)
-        sp[0] = sp[1]
-        jobs.append((int(i), np.stack(fps), np.stack(regions), car_kind(sp, cars[ti]["lead"], n)))
+    jobs = target_jobs(ds, idx, split, cfg, a.cache, a.data_dir, a.assoc_m, a.min_area)
     counts = pd.Series([j[-1] for j in jobs]).value_counts().to_dict()
     print(f"{len(idx)} {a.split} windows | {len(jobs)} target cars {counts} | {a.iters} Adam steps, lr {a.lr}, "
           f"lam {a.lam}")
