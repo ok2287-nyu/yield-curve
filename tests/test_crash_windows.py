@@ -61,3 +61,14 @@ def test_shadowed_rerun_on_a_fake_recording():
     st = pd.read_csv(out)
     assert len(st) > 0 and (st.window == w).all() and (st.driver == "A").all()
     assert {"pick", "shadow_pick", "d_risk_go", "s_risk_go"} <= set(st.columns)
+    # control: the same window, but neither model crashed in the CSV -> rerun as a control with A driving
+    pd.DataFrame(dict(policy=["mpc:A", "mpc:B"], window=[w, w], col_front=[False, False],
+                      t_front=[np.nan, np.nan])).to_csv(closed, index=False)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "crash_windows.py"), "--closed", closed,
+                        "--a", "A", "--b", "B", "--rerun", "--control", "3", "--cache", cache, "--data_dir", raw,
+                        "--ckpts", *cks, "--horizon", "4", "--plan_T", "3", "--samples", "1", "--masks", "2",
+                        "--window_s", "10", "--out", out],
+                       capture_output=True, text=True, cwd=root, env=dict(os.environ, PYTHONPATH=ROOT))
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    st = pd.read_csv(out)
+    assert set(st.set) == {"control"} and (st.driver == "A").all() and "control window" in r.stdout
