@@ -19,6 +19,14 @@ per-group error, so the groups start equally weighted; or --scales), and the ene
 averaged over cars. Regulariser (trust region toward the starting prior, NOT toward the posterior, which is unreliable
 on drifted states): lam * mean KL(p_start || p_new) on the rollout states. Logs per-group ES and per-group gradient
 norms; validation ES (K=--val_k) on held-out val windows. Saves runs/<run>/last.pt in the usual format.
+
+Rebalancing (reviewer, Dec 15; needs regions from es_regions.py with history categories):
+    --balance sqrt|inv   weight each car by f_c^-1/2 (or f_c^-1) of its HISTORY category (lead / stopped /
+                         decelerating / moving, from the warm-up only, never from the recorded future), normalised to
+                         mean 1 over training cars; the ES is the weighted mean over cars.
+    --group_weights      multiply each feature group (pos mass spread) after scaling, e.g. 1 0.5 1 halves mass.
+Logs the cosine between the feature groups' gradients (do they pull sigma in conflicting directions?) and the
+validation ES (unweighted, comparable across runs) also per history category.
 """
 import argparse
 import copy
@@ -38,6 +46,7 @@ from roundabout_wm.dataset import RounDWindows
 from roundabout_wm.models.world_model import GREEN, WMConfig, WorldModel
 
 GROUPS = ("pos", "mass", "spread")
+HCATS = ("lead", "stopped", "decelerating", "moving")            # es_regions.py history categories
 
 
 def trainable_head(m, mode):
@@ -70,7 +79,9 @@ class RegionWindows(torch.utils.data.Dataset):
     def __getitem__(self, j):
         bits = self.r["regions"][j].numpy()
         regions = torch.from_numpy(np.unpackbits(bits, axis=-1)[..., :bits.shape[-1] * 8].astype(np.float32))
-        return dict(self.ds[int(self.r["idx"][j])], regions=regions, valid=self.r["valid"][j], c0=self.r["c0"][j])
+        hcat = self.r["hcat"][j].long() if "hcat" in self.r else torch.full_like(self.r["valid"][j], -1, dtype=torch.long)
+        return dict(self.ds[int(self.r["idx"][j])], regions=regions, valid=self.r["valid"][j], c0=self.r["c0"][j],
+                    hcat=hcat)
 
 
 def car_features(g, R, c0, mpp, area=None, eps=1.0):
@@ -130,25 +141,30 @@ def sample_rollouts(m, b, n, T, K, old_prior):
 
 
 def batch_features(G, b, n, T, mpp):
-    """G (K, B, T, H, W) -> (per-sample feature dicts over valid cars (K x dict of (P, ...)), truth features)."""
+    """G (K, B, T, H, W) -> (per-sample feature dicts over valid cars (K x dict of (P, ...)), truth features,
+    history category per car (P,))."""
     R, valid, c0 = b["regions"], b["valid"], b["c0"]                          # (B, M, T, H, W), (B, M), (B, M, 2)
     bi, ci = valid.nonzero(as_tuple=True)
+    hcat = b["hcat"][bi, ci]
     Rv, c0v = R[bi, ci], c0[bi, ci]                                           # (P, T, H, W), (P, 2)
     truth = b["images"][:, n:n + T, GREEN].float()[bi]
     ftrue, tmass = car_features(truth, Rv, c0v, mpp)
     area = tmass.clamp_min(1.0)
     ftrue["mass"] = tmass / area
     fsamp = [car_features(G[k][bi], Rv, c0v, mpp, area)[0] for k in range(G.shape[0])]
-    return fsamp, ftrue
+    return fsamp, ftrue, hcat
 
 
-def es_terms(fsamp, ftrue, scales):
-    """-> total ES (mean over cars) and per-group ES (each group alone, unit-scaled by its own scale)."""
+def es_terms(fsamp, ftrue, scales, w=None, per_car=False):
+    """-> total ES (weighted mean over cars; w (P,) or uniform) and per-group ES (each group alone, scaled by its own
+    scale); with per_car, the unweighted per-car total ES (P,) as a third output."""
+    wm = (lambda x: x.mean()) if w is None else (lambda x: (w * x).sum() / w.sum())
     Y = torch.stack([feature_vector(f, scales) for f in fsamp])
     X = feature_vector(ftrue, scales)
-    per = {g: energy_score(torch.stack([feature_vector(f, scales, (g,)) for f in fsamp]),
-                           feature_vector(ftrue, scales, (g,))).mean() for g in GROUPS}
-    return energy_score(Y, X).mean(), per
+    per = {g: wm(energy_score(torch.stack([feature_vector(f, scales, (g,)) for f in fsamp]),
+                              feature_vector(ftrue, scales, (g,)))) for g in GROUPS}
+    es = energy_score(Y, X)
+    return (wm(es), per, es) if per_car else (wm(es), per)
 
 
 def main():
@@ -168,6 +184,10 @@ def main():
     p.add_argument("--lam", type=float, default=1e-2, help="weight of KL(p_start || p_new)")
     p.add_argument("--scales", type=float, nargs=3, default=None, help="pos / mass / spread scales (default: estimated)")
     p.add_argument("--scale_batches", type=int, default=8)
+    p.add_argument("--balance", default="none", choices=["none", "sqrt", "inv"],
+                   help="weight cars by f^-1/2 (sqrt) or f^-1 (inv) of their warm-up history category")
+    p.add_argument("--group_weights", type=float, nargs=3, default=[1.0, 1.0, 1.0],
+                   help="pos / mass / spread multipliers after scaling (reviewer: 1 0.5 1)")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--val_every", type=int, default=250)
     p.add_argument("--seed", type=int, default=0)
@@ -208,32 +228,51 @@ def main():
                     break
                 b = to(b)
                 G, _ = sample_rollouts(m, b, n, T, a.k, old_prior)
-                fs, ft = batch_features(G, b, n, T, mpp)
+                fs, ft, _ = batch_features(G, b, n, T, mpp)
                 for g in GROUPS:
                     Y = torch.stack([f[g].flatten(1) for f in fs]); X = ft[g].flatten(1)
                     acc[g].append((Y - X[None]).norm(dim=-1).mean().item())
         scales = {g: max(float(np.mean(acc[g])), 1e-6) for g in GROUPS}
+    scales = {g: scales[g] / max(w, 1e-6) for g, w in zip(GROUPS, a.group_weights)}   # weight w = scale / w
+    cat_w = torch.ones(len(HCATS), device=dev)
+    if a.balance != "none":
+        if "hcat" not in reg:
+            raise SystemExit("--balance needs regions with history categories: rerun es_regions.py")
+        hc = reg["hcat"][reg["valid"]].long()
+        f = torch.bincount(hc[hc >= 0], minlength=len(HCATS)).float().clamp_min(1) / max(int((hc >= 0).sum()), 1)
+        cw = f ** (-0.5 if a.balance == "sqrt" else -1.0)
+        cw = cw / (cw[hc[hc >= 0]].mean())                                           # mean weight 1 over cars
+        cat_w = cw.to(dev)
+        print("history categories (share / weight): " + " ".join(f"{HCATS[c]} {f[c]:.2f}/{cw[c]:.2f}"
+                                                                for c in range(len(HCATS))))
+    car_w = lambda hcat: torch.where(hcat >= 0, cat_w[hcat.clamp_min(0)], torch.ones_like(hcat, dtype=torch.float))
     print(f"start {a.ckpt} | train {a.train} | {len(tr)} windows, {int(reg['valid'].sum())} cars | K {a.k} | "
-          f"lam {a.lam} | lr {a.lr} | scales " + " ".join(f"{g} {scales[g]:.3f}" for g in GROUPS))
+          f"lam {a.lam} | lr {a.lr} | balance {a.balance} | scales (after group weights) " + " ".join(f"{g} {scales[g]:.3f}" for g in GROUPS))
 
     def validate():
         if vloader is None:
             return ""
         tot, per, cnt = 0.0, {g: 0.0 for g in GROUPS}, 0
+        cat_sum, cat_n = torch.zeros(len(HCATS) + 1), torch.zeros(len(HCATS) + 1)
         state = torch.get_rng_state()                       # same validation noise every time; training noise untouched
         with torch.no_grad():
             torch.manual_seed(a.seed + 1)
             for b in vloader:
                 b = to(b)
                 G, _ = sample_rollouts(m, b, n, T, a.val_k, old_prior)
-                fs, ft = batch_features(G, b, n, T, mpp)
-                es, pg = es_terms(fs, ft, scales)
+                fs, ft, hcat = batch_features(G, b, n, T, mpp)
+                es, pg, es_car = es_terms(fs, ft, scales, per_car=True)
+                hc = hcat.cpu()
+                cat_sum.index_add_(0, hc.clamp_min(-1) % (len(HCATS) + 1), es_car.cpu())
+                cat_n.index_add_(0, hc.clamp_min(-1) % (len(HCATS) + 1), torch.ones_like(es_car.cpu()))
                 P = int(b["valid"].sum())
                 tot += es.item() * P; cnt += P
                 for g in GROUPS:
                     per[g] += pg[g].item() * P
         torch.set_rng_state(state)
-        return f" | val ES {tot / cnt:.4f} (" + " ".join(f"{g} {per[g] / cnt:.4f}" for g in GROUPS) + ")"
+        by = " ".join(f"{HCATS[c]} {cat_sum[c] / cat_n[c]:.3f}" for c in range(len(HCATS)) if cat_n[c] > 0)
+        return (f" | val ES {tot / cnt:.4f} (" + " ".join(f"{g} {per[g] / cnt:.4f}" for g in GROUPS) + ")" +
+                (f" | by history: {by}" if by else ""))
 
     out_dir = os.path.join(a.runs_dir, a.run)
     os.makedirs(out_dir, exist_ok=True)
@@ -245,18 +284,22 @@ def main():
         for b in loader:
             b = to(b)
             G, kl = sample_rollouts(m, b, n, T, a.k, old_prior)
-            fs, ft = batch_features(G, b, n, T, mpp)
-            es, per = es_terms(fs, ft, scales)
+            fs, ft, hcat = batch_features(G, b, n, T, mpp)
+            es, per = es_terms(fs, ft, scales, car_w(hcat) if a.balance != "none" else None)
             loss = es + a.lam * kl
             log = step % 50 == 49
-            if log:                                           # gradient share of each feature group
-                gn = {g: torch.cat([x.flatten() for x in torch.autograd.grad(per[g], params, retain_graph=True)])
-                      .norm().item() for g in GROUPS}
+            if log:                                           # gradient size and agreement of the feature groups
+                gv = {g: torch.cat([x.flatten() for x in torch.autograd.grad(per[g], params, retain_graph=True)])
+                      for g in GROUPS}
+                gn = {g: gv[g].norm().item() for g in GROUPS}
+                cos = {f"{g}-{h}": torch.nn.functional.cosine_similarity(gv[g], gv[h], dim=0).item()
+                       for g, h in (("pos", "mass"), ("pos", "spread"), ("mass", "spread"))}
             opt.zero_grad(); loss.backward(); opt.step()
             step += 1
             if log:
                 print(f"step {step} | ES {es.item():.4f} (" + " ".join(f"{g} {per[g].item():.4f}" for g in GROUPS) +
                       f") | KL {kl.item():.4f} | grad " + " ".join(f"{g} {gn[g]:.2e}" for g in GROUPS) +
+                      " | cos " + " ".join(f"{k} {v:+.2f}" for k, v in cos.items()) +
                       f" | {(time.time() - t0) / step:.2f} s/step")
             if step % a.val_every == 0 or step == a.steps:
                 print(f"step {step}{validate()}")

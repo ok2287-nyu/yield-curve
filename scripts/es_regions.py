@@ -13,7 +13,9 @@ fallback position when a prediction holds no mass: known at prediction time, so 
 reads the model's predicted green frames inside these regions; the regions themselves use the recorded future, as
 any loss does.
 Saved: idx (N,), regions packed bits (N, M, T, 64, 8) uint8, valid (N, M) bool, c0 (N, M, 2) pixel (x, y),
-kind (N, M) codes (0 parked, 1 starter, 2 lead, 3 moving, -1 none).
+kind (N, M) codes (0 parked, 1 starter, 2 lead, 3 moving, -1 none; uses the recorded future: for reporting only),
+hist (N, M, 3) warm-up features (last speed m/s, mean speed m/s, acceleration m/s^2 over the warm-up) and hcat (N, M)
+history category codes (HCATS; known at prediction time, so safe for loss weighting; -1 none).
 """
 import argparse
 import json
@@ -32,6 +34,15 @@ from roundabout_wm.config import Config
 from roundabout_wm.dataset import RounDWindows
 
 KINDS = ("parked", "starter", "lead", "moving")
+HCATS = ("lead", "stopped", "decelerating", "moving")           # from the warm-up only, in this order of precedence
+
+
+def history_category(sp_warm, lead, dt, v_stop=0.5, a_dec=-0.5):
+    """Warm-up speeds (n,) m/s and the lead flag (both known at prediction time) -> (category index, features)."""
+    v_last, v_mean = float(sp_warm[-1]), float(np.mean(sp_warm))
+    acc = float((sp_warm[-1] - sp_warm[0]) / max((len(sp_warm) - 1) * dt, 1e-6))
+    c = 0 if lead else 1 if v_last < v_stop else 2 if acc < a_dec else 3
+    return c, (v_last, v_mean, acc)
 
 
 def pick_cars(cars, present_warmup, min_area, max_cars):
@@ -77,6 +88,8 @@ def main():
     valid = np.zeros((len(idx), M), bool)
     c0 = np.zeros((len(idx), M, 2), np.float32)
     kind = np.full((len(idx), M), -1, np.int8)
+    hist = np.zeros((len(idx), M, 3), np.float32)
+    hcat = np.full((len(idx), M), -1, np.int8)
     for wi, i in enumerate(idx):
         win, st = tracks.window(int(i))
         _, cars = window_geometry(win, st, cfg, None, tol=0, dilate=0)
@@ -95,15 +108,19 @@ def main():
             sp = np.nan_to_num(np.r_[0.0, np.linalg.norm(np.diff(path, axis=0), axis=1)] / cfg.data.dt)
             sp[0] = sp[1]
             kind[wi, ci] = KINDS.index(car_kind(sp, cars[k]["lead"], n))
+            hcat[wi, ci], hist[wi, ci] = history_category(sp[:n], cars[k]["lead"], cfg.data.dt)
             valid[wi, ci] = True
         if (wi + 1) % 200 == 0 or wi + 1 == len(idx):
             print(f"  {wi + 1}/{len(idx)} windows | {int(valid[:wi + 1].sum())} cars")
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     torch.save(dict(idx=torch.from_numpy(idx).long(), regions=torch.from_numpy(regions), valid=torch.from_numpy(valid),
-                    c0=torch.from_numpy(c0), kind=torch.from_numpy(kind), split=a.split, assoc_m=a.assoc_m,
+                    c0=torch.from_numpy(c0), kind=torch.from_numpy(kind), hist=torch.from_numpy(hist),
+                    hcat=torch.from_numpy(hcat), split=a.split, assoc_m=a.assoc_m,
                     m_per_px=rc.m_per_px), a.out)
     counts = {KINDS[q]: int((kind == q).sum()) for q in range(4)}
-    print(f"{a.split}: {len(idx)} windows, {int(valid.sum())} cars {counts} | wrote {a.out}")
+    hcounts = {HCATS[q]: int((hcat == q).sum()) for q in range(4)}
+    print(f"{a.split}: {len(idx)} windows, {int(valid.sum())} cars | by future kind {counts} | by history {hcounts} | "
+          f"wrote {a.out}")
 
 
 if __name__ == "__main__":
