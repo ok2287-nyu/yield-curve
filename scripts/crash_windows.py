@@ -20,6 +20,10 @@ risk for every plan. Reported over the last --window_s seconds before the collis
     shadow differs share of steps where the shadow would have picked another plan
 If v4 crashes because its imagined cars fade by 3-4 s, the shadow (E1-mu-B) should rate v4's picks as riskier in the
 seconds before v4's collisions, and not the other way round.
+Control (--control N): N windows where NEITHER model crashed, with A driving and B shadowing, summarised over the same
+time span (the --window_s seconds before A's median collision time). If B rates A's picks riskier and disagrees with
+them about as often there, the crash-window numbers are just a difference in scale between the models, not a sign
+that B saw a danger A missed.
 """
 import argparse
 import json
@@ -42,7 +46,8 @@ def crash_sets(d, a, b):
     w = pa.index.intersection(pb.index)
     j = pd.DataFrame(dict(ca=pa.loc[w, "col_front"].astype(bool), cb=pb.loc[w, "col_front"].astype(bool),
                           t_a=pa.loc[w, "t_front"], t_b=pb.loc[w, "t_front"]))
-    return {"a_only": j[j.ca & ~j.cb], "b_only": j[~j.ca & j.cb], "both": j[j.ca & j.cb]}, len(w)
+    return {"a_only": j[j.ca & ~j.cb], "b_only": j[~j.ca & j.cb], "both": j[j.ca & j.cb],
+            "neither": j[~j.ca & ~j.cb]}, len(w)
 
 
 class Shadowed:
@@ -103,6 +108,7 @@ def main():
     p.add_argument("--w_prog", type=float, default=0.5, help="as replay_eval.py's default")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--window_s", type=float, default=2.0)
+    p.add_argument("--control", type=int, default=0, help="also rerun N windows where neither model crashed")
     p.add_argument("--out", default=None, help="per-step CSV of the reruns")
     a = p.parse_args()
 
@@ -146,28 +152,41 @@ def main():
         planners.append(lambda m=m, s=s: ModelPlanner(m, s["stats"], cfg, cc=cc, T=a.plan_T, samples=a.samples,
                                                       masks=a.masks, seed=a.seed, device=dev))
     rows, dt = [], cfg.data.dt
-    for k, (drv, shd) in (("a_only", (0, 1)), ("b_only", (1, 0))):
-        for w in sorted(sets[k].index):
-            pol = Shadowed(planners[drv](), planners[shd]())
-            met = run_episode(env, pol, int(w))
-            t_col = met["t_front"] if met["col_front"] else np.nan
-            for r in pol.rows:
-                rows.append(dict(set=k, window=int(w), driver=a.a if drv == 0 else a.b, t_col=t_col,
-                                 reproduced=bool(met["col_front"]), **r))
-            print(f"  {k} window {w}: front collision {'reproduced' if met['col_front'] else 'NOT reproduced'}"
-                  + (f" at {t_col:.1f} s" if met["col_front"] else ""))
+    runs = [("a_only", w) for w in sorted(sets["a_only"].index)] + [("b_only", w) for w in sorted(sets["b_only"].index)]
+    t_ref = float(sets["a_only"].t_a.median()) if len(sets["a_only"]) else 2.5
+    if a.control:
+        pool = sorted(sets["neither"].index)
+        pick = np.random.default_rng(a.seed).choice(pool, min(a.control, len(pool)), replace=False)
+        runs += [("control", int(w)) for w in sorted(pick)]
+    for k, w in runs:
+        drv, shd = (1, 0) if k == "b_only" else (0, 1)
+        pol = Shadowed(planners[drv](), planners[shd]())
+        met = run_episode(env, pol, int(w))
+        if k == "control":                                 # no collision expected: use A's median crash time
+            t_col, ok = t_ref, not met["col_front"]
+        else:
+            t_col, ok = (met["t_front"] if met["col_front"] else np.nan), bool(met["col_front"])
+        for r in pol.rows:
+            rows.append(dict(set=k, window=int(w), driver=a.a if drv == 0 else a.b, t_col=t_col,
+                             reproduced=ok, **r))
+        if k == "control":
+            print(f"  control window {w}: {'no collision' if ok else 'COLLISION (excluded)'}")
+        else:
+            print(f"  {k} window {w}: front collision {'reproduced' if ok else 'NOT reproduced'}"
+                  + (f" at {t_col:.1f} s" if ok else ""))
     st = pd.DataFrame(rows)
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         st.to_csv(a.out, index=False)
     print(f"\nlast {a.window_s:.1f} s before each reproduced collision (driver = the model that crashed; "
           f"shadow = the other, same observations):")
-    for k in ("a_only", "b_only"):
+    for k in ("a_only", "b_only", "control"):
         x = st[(st.set == k) & st.reproduced] if len(st) else st
         s_ = summarise(x, dt, a.window_s) if len(x) else {}
         if s_:
-            drv = a.a if k == "a_only" else a.b
-            print(f"  {k} (driver {drv}): {s_['windows']} windows, {s_['steps']} steps | imagined risk of the pick: "
+            drv = a.b if k == "b_only" else a.a
+            lab = f"control, {a.window_s:.1f} s before {t_ref:.1f} s" if k == "control" else k
+            print(f"  {lab} (driver {drv}): {s_['windows']} windows, {s_['steps']} steps | imagined risk of the pick: "
                   f"driver {s_['pick_risk_driver']:.3f}, shadow {s_['pick_risk_shadow']:.3f} | shadow rates the pick "
                   f"riskier {s_['shadow_riskier']:.2f} | shadow would pick differently {s_['shadow_differs']:.2f}")
     if a.out:
