@@ -1,5 +1,6 @@
 """scripts/train_prior_mean.py (E1-mu): only the mu half of the prior's output layer changes, the checkpoint loads
 in the usual format, and commit_probe.py --sample_every runs."""
+import copy
 import os
 import subprocess
 import sys
@@ -165,3 +166,57 @@ def test_continue_with_reference_prior_and_residual_head():
             assert torch.equal(v[half:], b["model"][k][half:]), k     # log-variance half untouched
         else:
             assert torch.equal(v, b["model"][k]), k
+
+
+def test_dagger_targets_follow_the_student_and_mask_its_prefix():
+    """--student_ckpt: the first k0 steps replay the student's own mean (masked out), the rest are oracle targets;
+    training reads both directories and weights only the target steps."""
+    from roundabout_wm.config import Config
+    S = _setup()
+    T = Config().data.n_pred
+    torch.manual_seed(1)
+    stu = WorldModel(WMConfig(n_cond=Config().data.n_cond))
+    base = torch.load(S["ck"], map_location="cpu")
+    sd = dict(base["model"])
+    zc = sd["prior.out.bias"].shape[0] // 2
+    sd["prior.out.bias"] = sd["prior.out.bias"].clone(); sd["prior.out.bias"][:zc] += 0.3      # a different mean
+    stu_ck = os.path.join(S["root"], "runs", "stu", "last.pt")
+    os.makedirs(os.path.dirname(stu_ck), exist_ok=True)
+    torch.save(dict(base, model=sd), stu_ck)
+    plain, dag = os.path.join(S["root"], "t_plain"), os.path.join(S["root"], "t_dag")
+    for out, extra in ((plain, []), (dag, ["--student_ckpt", stu_ck, "--start_steps", "1", str(T // 2)])):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "oracle_targets.py"), "--cache", S["cache"],
+                            "--ckpt", S["ck"], "--out_dir", out, "--n_windows", "4", "--iters", "2", "--batch", "2",
+                            *extra], capture_output=True, text=True, cwd=S["root"])
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    t = torch.load(os.path.join(dag, "targets_00.pt"))
+    assert t["variant"] == "dagger" and t["mask"].shape == t["u"].shape[:2]
+    k0s = (~t["mask"]).sum(1).tolist()
+    assert sorted(set(k0s)) == sorted({1, T // 2}) and all(t["mask"][i, k:].all() for i, k in enumerate(k0s))
+    # the replayed prefix is the student's correction: +0.3 / sigma_ref on the first step (h = the warm-up state)
+    assert (t["u"][:, 0].float() > 0).float().mean() > 0.99
+    assert torch.load(os.path.join(plain, "targets_00.pt"))["mask"].all()
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "train_prior_mean.py"), "--cache", S["cache"],
+                        "--ckpt", stu_ck, "--ref_ckpt", S["ck"], "--run", "dag", "--runs_dir",
+                        os.path.join(S["root"], "runs"), "--targets", plain, dag, "--holdout", "0.25", "--steps", "3",
+                        "--batch", "2", "--workers", "0", "--val_every", "3", "--val_windows", "4", "--lr", "1e-2"],
+                       capture_output=True, text=True, cwd=S["root"])
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    assert "4 windows with student-state (DAgger) targets" in r.stdout
+
+
+def test_distil_loss_ignores_masked_steps():
+    from train_prior_mean import distil_loss
+    from roundabout_wm.config import Config
+    n, T = Config().data.n_cond, 3
+    g = torch.Generator().manual_seed(0)
+    torch.manual_seed(0)
+    m = WorldModel(WMConfig(n_cond=n)).eval()
+    b = {"images": (torch.rand(2, n + T, 3, 64, 64, generator=g) > 0.9).float(),
+         "actions": torch.randn(2, n + T - 1, 2, generator=g), "speed": torch.randn(2, n + T, 1, generator=g)}
+    with torch.no_grad():
+        zs = m.prior(m.warmup(m.encode(b["images"][:, :n]), b["actions"], b["speed"])[0])[0].shape[1:]
+    u = torch.zeros(2, T, *zs); u[:, 0] = 5.0                     # a huge target on step 0 only
+    b["u_star"], b["u_mask"] = u, torch.tensor([[0.0, 1.0, 1.0]] * 2)
+    loss, base = distil_loss(m, copy.deepcopy(m.prior), b, n, T)
+    assert loss.item() < 1e-10 and base.item() == 0              # step 0 is masked: nothing to learn

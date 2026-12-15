@@ -85,28 +85,34 @@ def pmean_loss(m, old_prior, b, n, T, lam):
     return mse + lam * reg, mse, reg
 
 
-def load_targets(d):
-    """All targets_*.pt shards in d -> (dataset indices (N,), u* (N, T, z_ch, 8, 8) float16, the shards' metadata)."""
-    fs = sorted(f for f in os.listdir(d) if f.startswith("targets_") and f.endswith(".pt"))
-    if not fs:
-        raise SystemExit(f"no targets_*.pt in {d}")
-    parts = [torch.load(os.path.join(d, f), map_location="cpu") for f in fs]
+def load_targets(dirs):
+    """All targets_*.pt shards in one or more directories -> (dataset indices (N,), u* (N, T, z_ch, 8, 8) float16,
+    per-step target mask (N, T) bool (all ones for plain oracle targets; DAgger shards mark only the student-state
+    steps), the first shard's metadata)."""
+    parts = []
+    for d in ([dirs] if isinstance(dirs, str) else dirs):
+        fs = sorted(f for f in os.listdir(d) if f.startswith("targets_") and f.endswith(".pt"))
+        if not fs:
+            raise SystemExit(f"no targets_*.pt in {d}")
+        parts += [torch.load(os.path.join(d, f), map_location="cpu") for f in fs]
     if len({p["split"] for p in parts}) != 1 or parts[0]["split"] != "train":
         raise SystemExit("targets must all come from the train split")
-    return torch.cat([p["idx"] for p in parts]), torch.cat([p["u"] for p in parts]), parts[0]
+    mask = torch.cat([p.get("mask", torch.ones(p["u"].shape[:2], dtype=torch.bool)) for p in parts])
+    return torch.cat([p["idx"] for p in parts]), torch.cat([p["u"] for p in parts]), mask, parts[0]
 
 
 class TargetWindows(torch.utils.data.Dataset):
     """Windows of ds with their oracle latents attached as "u_star" (T, z_ch, 8, 8)."""
 
-    def __init__(self, ds, idx, u):
+    def __init__(self, ds, idx, u, mask=None):
         self.ds, self.idx, self.u = ds, idx, u
+        self.mask = mask if mask is not None else torch.ones(u.shape[:2], dtype=torch.bool)
 
     def __len__(self):
         return len(self.idx)
 
     def __getitem__(self, j):
-        return dict(self.ds[int(self.idx[j])], u_star=self.u[j].float())
+        return dict(self.ds[int(self.idx[j])], u_star=self.u[j].float(), u_mask=self.mask[j].float())
 
 
 def distil_loss(m, old_prior, b, n, T):
@@ -125,7 +131,9 @@ def distil_loss(m, old_prior, b, n, T):
     H, mu0, sd0 = (torch.cat(x) for x in (hs, mu0s, sd0s))           # (T*B, ...), step-major
     target = us.transpose(0, 1).reshape(mu0.shape)
     pred = (m.prior(H)[0] - mu0) / sd0
-    return ((pred - target) ** 2).mean(), (target ** 2).mean()
+    w = b["u_mask"].transpose(0, 1) if "u_mask" in b else torch.ones(T, us.shape[0], device=us.device)  # (T, B)
+    per = lambda x: x.view(T, us.shape[0], -1).mean(-1)                  # (T, B): mean over latent elements
+    return (per((pred - target) ** 2) * w).sum() / w.sum(), (per(target ** 2) * w).sum() / w.sum()
 
 
 def main():
@@ -143,7 +151,9 @@ def main():
     p.add_argument("--val_every", type=int, default=250)
     p.add_argument("--val_windows", type=int, default=256)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--targets", default=None, help="E1-mu-B: directory of oracle_targets.py shards (latent-space loss)")
+    p.add_argument("--targets", nargs="+", default=None,
+                   help="E1-mu-B: one or more directories of oracle_targets.py shards (latent-space loss); DAgger: "
+                        "add the student-state directory to the original one")
     p.add_argument("--holdout", type=float, default=0.1, help="E1-mu-B: share of target windows held out for R^2")
     p.add_argument("--ref_ckpt", default=None,
                    help="checkpoint whose prior is the reference mu_old / sigma_old (the prior the oracle targets were "
@@ -187,19 +197,20 @@ def main():
     vloader = DataLoader(Subset(va, vidx), batch_size=a.batch, shuffle=False, num_workers=a.workers)
     hloader = None
     if a.targets:
-        tidx, tu, meta = load_targets(a.targets)
+        tidx, tu, tmask, meta = load_targets(a.targets)
         if tu.shape[1] != T:
             raise SystemExit(f"targets have {tu.shape[1]} steps, horizon is {T}")
         perm = torch.from_numpy(np.random.default_rng(a.seed).permutation(len(tidx)))
         nh = int(round(a.holdout * len(tidx)))
         hold, fit = perm[:nh], perm[nh:]
-        loader = DataLoader(TargetWindows(tr, tidx[fit], tu[fit]), batch_size=a.batch, shuffle=True,
+        loader = DataLoader(TargetWindows(tr, tidx[fit], tu[fit], tmask[fit]), batch_size=a.batch, shuffle=True,
                             num_workers=a.workers, drop_last=True, generator=torch.Generator().manual_seed(a.seed))
         if nh:
-            hloader = DataLoader(TargetWindows(tr, tidx[hold], tu[hold]), batch_size=a.batch, shuffle=False,
+            hloader = DataLoader(TargetWindows(tr, tidx[hold], tu[hold], tmask[hold]), batch_size=a.batch, shuffle=False,
                                  num_workers=a.workers)
         print(f"E1-mu-B targets: {len(tidx)} train windows from {meta['ckpt']} (variant {meta['variant']}, "
-              f"{meta['iters']} iters) | {len(fit)} fit, {nh} held out")
+              f"{meta['iters']} iters) | {len(fit)} fit, {nh} held out | target steps {int(tmask.sum())} of "
+              f"{tmask.numel()} ({int((~tmask.all(1)).sum())} windows with student-state (DAgger) targets)")
     out_dir = os.path.join(a.runs_dir, a.run)
     os.makedirs(out_dir, exist_ok=True)
     json.dump(vars(a) | {"start_ckpt": a.ckpt}, open(os.path.join(out_dir, "args.json"), "w"), indent=1)
