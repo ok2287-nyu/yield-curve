@@ -56,7 +56,12 @@ def mean_only(m):
     out.weight.requires_grad_(True); out.bias.requires_grad_(True)
     out.weight.register_hook(lambda g: g * mw)
     out.bias.register_hook(lambda g: g * mb)
-    return [out.weight, out.bias]
+    params = [out.weight, out.bias]
+    if m.prior.mu_res is not None:                           # the residual conv mean head (WMConfig.prior_mu_res)
+        for q in m.prior.mu_res.parameters():
+            q.requires_grad_(True)
+        params += list(m.prior.mu_res.parameters())
+    return params
 
 
 def pmean_loss(m, old_prior, b, n, T, lam):
@@ -140,6 +145,13 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--targets", default=None, help="E1-mu-B: directory of oracle_targets.py shards (latent-space loss)")
     p.add_argument("--holdout", type=float, default=0.1, help="E1-mu-B: share of target windows held out for R^2")
+    p.add_argument("--ref_ckpt", default=None,
+                   help="checkpoint whose prior is the reference mu_old / sigma_old (the prior the oracle targets were "
+                        "found around, and the anchor of A's penalty); default --ckpt. Continuing E1-mu-B: --ckpt "
+                        "runs/e1mu_B/last.pt --ref_ckpt runs/ab_inv4_01/last.pt")
+    p.add_argument("--mu_res", type=int, default=0,
+                   help="> 0: add a zero-initialised residual conv head of this width to the prior's mean and train "
+                        "it with the mu half (M2); kept if the starting checkpoint already has one")
     a = p.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.manual_seed(a.seed)
@@ -147,9 +159,21 @@ def main():
     n = cfg.data.n_cond
     T = a.horizon or cfg.data.n_pred
     s = torch.load(a.ckpt, map_location=dev)
-    m = WorldModel(WMConfig(**s["wm_cfg"])).to(dev).eval()
-    m.load_state_dict(s["model"])
-    old_prior = copy.deepcopy(m.prior).eval()
+    wcfg = dict(s["wm_cfg"])
+    if a.mu_res:
+        wcfg["prior_mu_res"] = a.mu_res
+    m = WorldModel(WMConfig(**wcfg)).to(dev).eval()
+    missing, unexpected = m.load_state_dict(s["model"], strict=False)
+    if unexpected or any(not k.startswith("prior.mu_res.") for k in missing):
+        raise SystemExit(f"checkpoint mismatch: missing {missing}, unexpected {unexpected}")
+    s = dict(s, wm_cfg=vars(m.cfg))                          # saved checkpoints rebuild the residual head
+    if a.ref_ckpt:
+        r = torch.load(a.ref_ckpt, map_location=dev)
+        ref = WorldModel(WMConfig(**r["wm_cfg"])).to(dev).eval()
+        ref.load_state_dict(r["model"])
+        old_prior = ref.prior
+    else:
+        old_prior = copy.deepcopy(m.prior).eval()
     for q in old_prior.parameters():
         q.requires_grad_(False)
     params = mean_only(m)
