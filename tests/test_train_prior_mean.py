@@ -120,3 +120,48 @@ def test_distil_loss_is_zero_when_the_mean_already_predicts_the_targets():
     b["u_star"] = torch.ones(2, T, *zs)
     loss, base = distil_loss(m, copy.deepcopy(m.prior), b, n, T)
     assert abs(loss.item() - 1) < 1e-5 and abs(base.item() - 1) < 1e-6
+
+
+def test_residual_mu_head_starts_as_a_no_op():
+    torch.manual_seed(0)
+    base = WorldModel(WMConfig(n_cond=4)).eval()
+    res = WorldModel(WMConfig(n_cond=4, prior_mu_res=16, prior_lv_res=16)).eval()
+    missing, unexpected = res.load_state_dict(base.state_dict(), strict=False)
+    assert not unexpected and all(k.startswith(("prior.mu_res.", "prior.lv_res.")) for k in missing)
+    h = torch.randn(2, base.cfg.hidden, 8, 8)
+    with torch.no_grad():
+        for x, y in zip(base.prior(h), res.prior(h)):
+            assert torch.equal(x, y)
+
+
+def test_continue_with_reference_prior_and_residual_head():
+    """M1/M2: start from a distilled checkpoint, keep the ORIGINAL prior as the reference, add the residual head."""
+    S = _setup()
+    td = os.path.join(S["root"], "targets_m2")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "oracle_targets.py"), "--cache", S["cache"],
+                        "--ckpt", S["ck"], "--out_dir", td, "--n_windows", "6", "--iters", "2", "--batch", "3"],
+                       capture_output=True, text=True, cwd=S["root"])
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    run = lambda name, ck, extra: subprocess.run(
+        [sys.executable, os.path.join(ROOT, "scripts", "train_prior_mean.py"), "--cache", S["cache"], "--ckpt", ck,
+         "--run", name, "--runs_dir", os.path.join(S["root"], "runs"), "--targets", td, "--holdout", "0.34",
+         "--steps", "3", "--batch", "2", "--workers", "0", "--val_every", "3", "--val_windows", "4", "--lr", "1e-2",
+         *extra], capture_output=True, text=True, cwd=S["root"])
+    r = run("m_first", S["ck"], [])
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    first = os.path.join(S["root"], "runs", "m_first", "last.pt")
+    r = run("m2", first, ["--ref_ckpt", S["ck"], "--mu_res", "16"])
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    a = torch.load(first, map_location="cpu")
+    b = torch.load(os.path.join(S["root"], "runs", "m2", "last.pt"), map_location="cpu")
+    assert b["wm_cfg"]["prior_mu_res"] == 16
+    m = WorldModel(WMConfig(**b["wm_cfg"]))
+    m.load_state_dict(b["model"])                                      # strict: the head is rebuilt
+    assert any(not torch.equal(v, torch.zeros_like(v)) for k, v in b["model"].items()
+               if k.startswith("prior.mu_res.") and k.endswith("4.weight"))
+    for k, v in a["model"].items():
+        if k.startswith("prior.out."):
+            half = v.shape[0] // 2
+            assert torch.equal(v[half:], b["model"][k][half:]), k     # log-variance half untouched
+        else:
+            assert torch.equal(v, b["model"][k]), k

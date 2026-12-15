@@ -101,6 +101,9 @@ class WMConfig:
     dp_post_anchor: float = 0.0  # dp_joint: weight of KL(q || N(0, I)), the latent-scale anchor that replaces
                                 # anchor_prior (which regularised the Gaussian prior head)
     dp_train_steps: int = 8     # dp_joint: DDIM steps for the z-dropout prior samples during training
+    prior_mu_res: int = 0      # > 0: a residual conv head of this width adds to the prior's mean (zero-initialised;
+                               # E1-mu scaling). Off by default: the prior is the plain GaussHead.
+    prior_lv_res: int = 0      # > 0: the same for the prior's log-variance (sigma head of its own)
     post_lookahead: int = 0     # > 0: the posterior at step i also reads frames i+2 .. i+1+K (K = this), as an
                                 # EGO-MOTION-FREE summary: each future frame's road users (green) warped into the pose
                                 # of frame i+1 (the logged ego poses, batch["ego_state"]), stacked as K channels (one per
@@ -203,12 +206,25 @@ class GaussHead(nn.Module):
         self.body = nn.Sequential(nn.Conv2d(in_ch, hidden, 3, padding=1), nn.LeakyReLU(0.2))
         self.out = nn.Conv2d(hidden, 2 * z_ch, 3, padding=1)
         self.lv_min, self.lv_max = lv_min, lv_max
+        self.mu_res = self.lv_res = None          # optional residual conv heads (WMConfig.prior_mu_res / prior_lv_res)
 
     def forward(self, x):
         y = self.body(x)
         with torch.autocast(device_type=y.device.type, enabled=False):
             mu, lv = self.out(y.float()).chunk(2, 1)
+            if self.mu_res is not None:
+                mu = mu + self.mu_res(x.float())
+            if self.lv_res is not None:
+                lv = lv + self.lv_res(x.float())
         return mu, lv.clamp(self.lv_min, self.lv_max)
+
+
+def residual_head(in_ch: int, width: int, out_ch: int) -> nn.Sequential:
+    """Two 3x3 convs and a 1x1 readout; the readout starts at zero, so adding the head changes nothing until trained."""
+    head = nn.Sequential(nn.Conv2d(in_ch, width, 3, padding=1), nn.LeakyReLU(0.2),
+                         nn.Conv2d(width, width, 3, padding=1), nn.LeakyReLU(0.2), nn.Conv2d(width, out_ch, 1))
+    nn.init.zeros_(head[-1].weight); nn.init.zeros_(head[-1].bias)
+    return head
 
 
 class GlobalGaussHead(nn.Module):
@@ -276,6 +292,10 @@ class WorldModel(nn.Module):
         else:
             self.prior = GaussHead(C, C, Z, cfg.logvar_min, cfg.logvar_max)
             self.posterior = GaussHead(2 * C, C, Z, cfg.logvar_min, cfg.logvar_max)
+            if cfg.prior_mu_res:
+                self.prior.mu_res = residual_head(C, cfg.prior_mu_res, Z)
+            if cfg.prior_lv_res:
+                self.prior.lv_res = residual_head(C, cfg.prior_lv_res, Z)
         self.dec = nn.Sequential(                                                  # Dec: 8 -> 16 -> 32 -> 64, green only
             nn.Conv2d(C, C, 3, padding=1), nn.GroupNorm(8, C), nn.LeakyReLU(0.2), StickyDropout2d(p),
             nn.ConvTranspose2d(C, 128, 4, 2, 1), nn.GroupNorm(8, 128), nn.LeakyReLU(0.2), StickyDropout2d(p),
