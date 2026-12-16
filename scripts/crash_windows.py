@@ -37,6 +37,35 @@ import numpy as np
 import pandas as pd
 
 
+def mcnemar_exact(b, c):
+    """Two-sided exact McNemar test on the discordant pair counts b, c (binomial, p = 1/2)."""
+    from math import comb
+    n, k = b + c, min(b, c)
+    if n == 0:
+        return 1.0
+    return min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2 ** n)
+
+
+def window_disagreement(steps, dt, window_s):
+    """Per window: share of steps (in the last window_s before t_col) where the shadow would pick another plan."""
+    x = steps[(steps.t * dt >= steps.t_col - window_s) & (steps.t * dt <= steps.t_col)]
+    return x.groupby("window").apply(lambda g: float((g.shadow_pick != g.pick).mean()))
+
+
+def cluster_bootstrap_diff(xa, xb, ca, cb, n_boot=4000, seed=0):
+    """Mean(xa) - mean(xb) with a 95% interval, resampling clusters (e.g. recordings) within each group."""
+    rng = np.random.default_rng(seed)
+    ga = {c: xa[ca == c] for c in np.unique(ca)}
+    gb = {c: xb[cb == c] for c in np.unique(cb)}
+    ka, kb = list(ga), list(gb)
+    out = []
+    for _ in range(n_boot):
+        sa = np.concatenate([ga[k] for k in rng.choice(ka, len(ka))])
+        sb = np.concatenate([gb[k] for k in rng.choice(kb, len(kb))])
+        out.append(sa.mean() - sb.mean())
+    return float(xa.mean() - xb.mean()), np.percentile(out, [2.5, 97.5])
+
+
 def crash_sets(d, a, b):
     """d: replay_eval rows. -> dict name -> DataFrame (window, t_a, t_b) for a_only / b_only / both."""
     pa = d[d.policy.str.contains(a, regex=False)].set_index("window")
@@ -89,6 +118,32 @@ def summarise(steps, dt, window_s):
                 shadow_differs=float((x.shadow_pick != x.pick).mean()))
 
 
+def report(st, d, a, dt):
+    """Print the last-seconds summaries per set, and the per-window disagreement of crash vs control windows."""
+    sets, _ = crash_sets(d, a.a, a.b)
+    t_ref = float(sets["a_only"].t_a.median()) if len(sets["a_only"]) else 2.5
+    print(f"\nlast {a.window_s:.1f} s before each reproduced collision (driver = the model that crashed; "
+          f"shadow = the other, same observations):")
+    for k in ("a_only", "b_only", "control"):
+        x = st[(st.set == k) & st.reproduced] if len(st) else st
+        s_ = summarise(x, dt, a.window_s) if len(x) else {}
+        if s_:
+            drv = a.b if k == "b_only" else a.a
+            lab = f"control, {a.window_s:.1f} s before {t_ref:.1f} s" if k == "control" else k
+            print(f"  {lab} (driver {drv}): {s_['windows']} windows, {s_['steps']} steps | imagined risk of the pick: "
+                  f"driver {s_['pick_risk_driver']:.3f}, shadow {s_['pick_risk_shadow']:.3f} | shadow rates the pick "
+                  f"riskier {s_['shadow_riskier']:.2f} | shadow would pick differently {s_['shadow_differs']:.2f}")
+    if len(st) and (st.set == "control").any() and (st.set == "a_only").any():
+        rec = d.drop_duplicates("window").set_index("window")["rec"] if "rec" in d.columns else None
+        da = window_disagreement(st[(st.set == "a_only") & st.reproduced], dt, a.window_s)
+        dc = window_disagreement(st[(st.set == "control") & st.reproduced], dt, a.window_s)
+        cl = (lambda w: rec.loc[w].to_numpy()) if rec is not None else (lambda w: np.asarray(w))
+        diff, ci = cluster_bootstrap_diff(da.to_numpy(), dc.to_numpy(), cl(da.index), cl(dc.index), seed=a.seed)
+        unit = "recordings" if rec is not None else "windows"
+        print(f"  per-window disagreement: crash windows {da.mean():.2f} (n {len(da)}) vs control {dc.mean():.2f} "
+              f"(n {len(dc)}) | difference {diff:+.2f} [{ci[0]:+.2f}, {ci[1]:+.2f}] (95%, resampling {unit})")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--closed", required=True, help="replay_eval.py CSV (both model planners in the same run)")
@@ -109,13 +164,16 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--window_s", type=float, default=2.0)
     p.add_argument("--control", type=int, default=0, help="also rerun N windows where neither model crashed")
+    p.add_argument("--from_steps", default=None,
+                   help="skip the rerun: summarise a per-step CSV written by an earlier --rerun --out (CPU, seconds)")
     p.add_argument("--out", default=None, help="per-step CSV of the reruns")
     a = p.parse_args()
 
     d = pd.read_csv(a.closed)
     sets, n = crash_sets(d, a.a, a.b)
     print(f"{a.closed}: {n} windows | front collisions: {a.a} only {len(sets['a_only'])}, {a.b} only "
-          f"{len(sets['b_only'])}, both {len(sets['both'])}")
+          f"{len(sets['b_only'])}, both {len(sets['both'])} | exact McNemar p = "
+          f"{mcnemar_exact(len(sets['a_only']), len(sets['b_only'])):.4f} (assumes independent windows)")
     for k, v in sets.items():
         if len(v):
             col = "t_a" if k != "b_only" else "t_b"
@@ -129,7 +187,11 @@ def main():
             if w:
                 print(f"  of the {len(w)} {k} windows, {len(w & crashed[m])} also crashed with the baseline run")
 
-    if not a.rerun:
+    if not a.rerun and not a.from_steps:
+        return
+    if a.from_steps:
+        from roundabout_wm.config import Config
+        report(pd.read_csv(a.from_steps), d, a, Config().data.dt)
         return
     import torch
     from roundabout_wm.config import Config
@@ -178,17 +240,7 @@ def main():
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         st.to_csv(a.out, index=False)
-    print(f"\nlast {a.window_s:.1f} s before each reproduced collision (driver = the model that crashed; "
-          f"shadow = the other, same observations):")
-    for k in ("a_only", "b_only", "control"):
-        x = st[(st.set == k) & st.reproduced] if len(st) else st
-        s_ = summarise(x, dt, a.window_s) if len(x) else {}
-        if s_:
-            drv = a.b if k == "b_only" else a.a
-            lab = f"control, {a.window_s:.1f} s before {t_ref:.1f} s" if k == "control" else k
-            print(f"  {lab} (driver {drv}): {s_['windows']} windows, {s_['steps']} steps | imagined risk of the pick: "
-                  f"driver {s_['pick_risk_driver']:.3f}, shadow {s_['pick_risk_shadow']:.3f} | shadow rates the pick "
-                  f"riskier {s_['shadow_riskier']:.2f} | shadow would pick differently {s_['shadow_differs']:.2f}")
+    report(st, d, a, dt)
     if a.out:
         print(f"wrote {a.out}")
 

@@ -72,3 +72,33 @@ def test_shadowed_rerun_on_a_fake_recording():
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
     st = pd.read_csv(out)
     assert set(st.set) == {"control"} and (st.driver == "A").all() and "control window" in r.stdout
+
+
+def test_mcnemar_and_cluster_bootstrap():
+    from crash_windows import cluster_bootstrap_diff, mcnemar_exact
+    assert abs(mcnemar_exact(12, 1) - 0.0034) < 1e-3 and abs(mcnemar_exact(10, 0) - 0.0020) < 1e-3   # reviewer's values
+    assert mcnemar_exact(3, 3) == 1.0 and mcnemar_exact(0, 0) == 1.0
+    xa, xb = np.array([0.6, 0.5, 0.55, 0.5]), np.array([0.3, 0.25, 0.2, 0.3, 0.3])
+    d, ci = cluster_bootstrap_diff(xa, xb, np.arange(4), np.arange(5), n_boot=500)
+    assert abs(d - (xa.mean() - xb.mean())) < 1e-12 and ci[0] > 0 and ci[0] <= d <= ci[1]
+
+
+def test_from_steps_summarises_without_a_rerun():
+    root = tempfile.mkdtemp()
+    closed = os.path.join(root, "c.csv")
+    pd.DataFrame(dict(policy=["mpc:A", "mpc:B"] * 3, window=[1, 1, 2, 2, 3, 3], rec=[0, 0, 0, 0, 1, 1],
+                      col_front=[True, False, False, False, False, False],
+                      t_front=[1.0, np.nan, np.nan, np.nan, np.nan, np.nan])).to_csv(closed, index=False)
+    rows = []
+    for w, st, picks in ((1, "a_only", ["go", "go"]), (2, "control", ["coast", "coast"]), (3, "control", ["go", "go"])):
+        for t, sp in zip((3, 4), picks):
+            rows.append(dict(set=st, window=w, driver="A", t_col=1.0, reproduced=True, t=t, pick="go", shadow_pick=sp,
+                             d_risk_go=1.0, s_risk_go=2.0))
+    steps = os.path.join(root, "s.csv")
+    pd.DataFrame(rows).to_csv(steps, index=False)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "crash_windows.py"), "--closed", closed,
+                        "--a", "A", "--b", "B", "--from_steps", steps, "--window_s", "1.0"],
+                       capture_output=True, text=True, cwd=root, env=dict(os.environ, PYTHONPATH=ROOT))
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    assert "per-window disagreement: crash windows 0.00 (n 1) vs control 0.50 (n 2)" in r.stdout
+    assert "resampling recordings" in r.stdout and "McNemar" in r.stdout
