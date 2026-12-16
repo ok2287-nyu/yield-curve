@@ -61,9 +61,14 @@ def load_planners(a, cfg):
                                ("w_yield", getattr(a, "w_yield", None)), ("yield_tc", getattr(a, "yield_tc", None)),
                                ("yield_v", getattr(a, "yield_v", None))) if v is not None}
     cc = CostConfig(w_prog=a.w_prog, **extra)
+    rs = getattr(a, "risk_scale", 1.0)
+    if rs != 1.0:                    # multiply every risk term (collision, proximity, epistemic): the risk/progress trade-off
+        cc.w_col, cc.w_prox, cc.w_epi = cc.w_col * rs, cc.w_prox * rs, cc.w_epi * rs
     fb = getattr(a, "fallback_thresh", None)
     fb_on = getattr(a, "fallback_on", "epi")
     named = {**extra, **({"fallback" if fb_on == "epi" else "fallback_risk": fb} if fb is not None else {})}
+    if rs != 1.0:
+        named["risk_scale"] = rs
     named = {k: v for k, v in named.items() if k not in ("yield_tc", "yield_v")}          # the name: weights only
     tag = "" if not named else "@" + ",".join(f"{k}={v:g}" for k, v in named.items())   # distinguishes variants
     ring = None
@@ -84,7 +89,8 @@ def load_planners(a, cfg):
             if kind not in ("mpc", "mpc_warp"):
                 raise ValueError(f"unknown planner {kind}")
             out[f"{kind}:{run}{tag}"] = ModelPlanner(m, s["stats"], cfg, cc=cc, T=a.plan_T, samples=a.samples, masks=a.masks,
-                                                seed=a.seed, warp_ref="coast" if kind == "mpc_warp" else None,
+                                                seed=a.seed if getattr(a, "plan_seed", None) is None else a.plan_seed,
+                                                warp_ref="coast" if kind == "mpc_warp" else None,
                                                 name=f"{kind}:{run}", device=dev, fallback=fb,
                                                 fallback_on=fb_on)
             out[f"{kind}:{run}{tag}"].ring = ring
@@ -129,6 +135,11 @@ def main():
     p.add_argument("--samples", type=int, default=4)
     p.add_argument("--masks", type=int, default=4)
     p.add_argument("--plan_T", type=int, default=10, help="planning horizon, steps (10 = 2 s)")
+    p.add_argument("--risk_scale", type=float, default=1.0,
+                   help="multiply the planner's risk terms (w_col, w_prox, w_epi) by this: sweeps the risk/progress "
+                        "trade-off, e.g. to tell better forecasts from a larger effective risk weight")
+    p.add_argument("--plan_seed", type=int, default=None,
+                   help="planner noise seed (default --seed); vary it to repeat on the SAME windows (--seed picks them)")
     p.add_argument("--w_prog", type=float, default=0.5,
                    help="planner progress weight (CostConfig default 0.2 makes coasting beat accelerating on an empty "
                         "road; 0.5 = Nov 13 calibration: the plan cheapest on real futures then never crashes)")
