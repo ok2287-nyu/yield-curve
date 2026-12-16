@@ -109,3 +109,34 @@ def test_history_category_and_weighted_es():
     a, pa = es_terms(fs, ft, sc)
     b, pb = es_terms(fs, ft, sc, torch.full((6,), 2.0))
     assert torch.allclose(a, b) and all(torch.allclose(pa[k], pb[k]) for k in pa)
+
+
+def test_dedicated_sigma_head_trains_only_itself():
+    """S2: --train lv_res --lv_res W adds a zero-initialised residual log-variance head and trains only it."""
+    import fake_round
+    from roundabout_wm.dataset import compute_stats
+    root = tempfile.mkdtemp()
+    cfg, raw, cache = fake_round.make(root)
+    stats = compute_stats(cache, [0], cfg)
+    torch.manual_seed(0)
+    wc = WMConfig(n_cond=cfg.data.n_cond)
+    ck = os.path.join(root, "runs", "e1b", "last.pt")
+    os.makedirs(os.path.dirname(ck))
+    torch.save({"model": WorldModel(wc).state_dict(), "wm_cfg": vars(wc), "stats": stats}, ck)
+    reg = os.path.join(root, "reg.pt")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "es_regions.py"), "--cache", cache, "--data_dir",
+                        raw, "--split", "train", "--n_windows", "6", "--out", reg], capture_output=True, text=True, cwd=root)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "train_prior_es.py"), "--cache", cache, "--ckpt", ck,
+                        "--run", "s2", "--runs_dir", os.path.join(root, "runs"), "--regions", reg, "--train", "lv_res",
+                        "--lv_res", "16", "--steps", "3", "--batch", "2", "--k", "2", "--workers", "0", "--val_every",
+                        "3", "--scale_batches", "1", "--lr", "1e-2", "--balance", "sqrt"],
+                       capture_output=True, text=True, cwd=root)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    old = torch.load(ck, map_location="cpu")["model"]
+    new = torch.load(os.path.join(root, "runs", "s2", "last.pt"), map_location="cpu")
+    assert new["wm_cfg"]["prior_lv_res"] == 16
+    assert all(torch.equal(v, new["model"][k]) for k, v in old.items())          # everything else untouched
+    assert any(not torch.equal(v, torch.zeros_like(v)) for k, v in new["model"].items()
+               if k.startswith("prior.lv_res.") and k.endswith("4.weight"))
+    m = WorldModel(WMConfig(**new["wm_cfg"])); m.load_state_dict(new["model"])

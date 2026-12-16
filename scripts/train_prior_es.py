@@ -56,6 +56,13 @@ def trainable_head(m, mode):
         raise SystemExit("per-cell Gaussian prior head (GaussHead) only")
     for q in m.parameters():
         q.requires_grad_(False)
+    if mode == "lv_res":                             # S2: only the dedicated residual log-variance head learns
+        if m.prior.lv_res is None:
+            raise SystemExit("--train lv_res needs --lv_res W")
+        ps = list(m.prior.lv_res.parameters())
+        for q in ps:
+            q.requires_grad_(True)
+        return ps
     out = m.prior.out
     zc = out.out_channels // 2
     mw, mb = torch.zeros_like(out.weight), torch.zeros_like(out.bias)
@@ -175,7 +182,12 @@ def main():
     p.add_argument("--runs_dir", default="runs")
     p.add_argument("--regions", required=True, help="es_regions.py output for the train split")
     p.add_argument("--val_regions", default=None)
-    p.add_argument("--train", default="sigma", choices=["sigma", "both"])
+    p.add_argument("--train", default="sigma", choices=["sigma", "both", "lv_res"],
+                   help="sigma: log-variance half of prior.out; both: both halves; lv_res: only the dedicated residual "
+                        "log-variance head (S2, needs --lv_res; prior.out frozen, so mu and the prior-mean rollout "
+                        "are untouched)")
+    p.add_argument("--lv_res", type=int, default=0,
+                   help="> 0: add a zero-initialised residual conv head of this width to the prior's log-variance")
     p.add_argument("--steps", type=int, default=2000)
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--k", type=int, default=4)
@@ -197,8 +209,14 @@ def main():
     cfg = Config()
     n, T, mpp = cfg.data.n_cond, cfg.data.n_pred, cfg.render.m_per_px
     s = torch.load(a.ckpt, map_location=dev)
-    m = WorldModel(WMConfig(**s["wm_cfg"])).to(dev).eval()
-    m.load_state_dict(s["model"])
+    wcfg = dict(s["wm_cfg"])
+    if a.lv_res:
+        wcfg["prior_lv_res"] = a.lv_res
+    m = WorldModel(WMConfig(**wcfg)).to(dev).eval()
+    missing, unexpected = m.load_state_dict(s["model"], strict=False)
+    if unexpected or any(not k.startswith("prior.lv_res.") for k in missing):
+        raise SystemExit(f"checkpoint mismatch: missing {missing}, unexpected {unexpected}")
+    s = dict(s, wm_cfg=vars(m.cfg))                          # saved checkpoints rebuild the head
     old_prior = copy.deepcopy(m.prior).eval()
     for q in old_prior.parameters():
         q.requires_grad_(False)
