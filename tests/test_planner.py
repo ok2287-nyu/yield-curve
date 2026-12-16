@@ -203,3 +203,15 @@ def test_replay_eval_risk_fallback_and_headway_flags():
     df = pd.read_csv(out)
     g = df[df.policy == "mpc:fake@fallback_risk=0.5+hw"]
     assert len(g) == 2 and g.hw_share.between(0, 1).all() and g.fallback_share.between(0, 1).all()
+
+
+def test_replay_eval_risk_scale_and_plan_seed():
+    S = _setup()
+    out = os.path.join(S["root"], "rs.csv")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "replay_eval.py"), "--cache", S["cache"],
+                        "--data_dir", S["raw"], "--n_windows", "2", "--horizon", "3", "--policies", "human",
+                        "--ckpts", S["ck"], "--planners", "mpc", "--samples", "1", "--masks", "2", "--risk_scale", "2",
+                        "--plan_seed", "7", "--out", out], capture_output=True, text=True,
+                       env=dict(os.environ, PYTHONPATH=ROOT), cwd=S["root"])
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-2500:]
+    assert "mpc:fake@risk_scale=2" in r.stdout and "'w_col': 20.0" in r.stdout and "'w_prox': 2.0" in r.stdout
