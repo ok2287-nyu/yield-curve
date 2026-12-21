@@ -125,5 +125,5 @@ the clamp, as the protocol says), final prior MSE 0.0080 / 0.0141 / 0.0162, post
 ## Not done
 
 Same-window comparison with `cnn` and `vit` (the CNN numbers above are quoted from the docs, not re-run); test-set
-numbers; more seeds; a frozen-encoder `vit_mae` run; a systematic collision check (`scripts/crash_check.py`).
+numbers; more seeds; a frozen-encoder `vit_mae` run; a per-window review of the remaining front collisions (see `docs/vit_mae_v4_results.md`).
 Costs: about 8.1 A100-hours in total, including the superseded run and smoke tests.
