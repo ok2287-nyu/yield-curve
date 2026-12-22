@@ -40,7 +40,9 @@ class Zoo:
         base = os.path.dirname(os.path.abspath(models_json))
         self.entries, self.missing, self._sims = {}, [], {}
         self._gain_env, self.real_cache = None, {}
-        for e in json.load(open(models_json)):
+        with open(models_json) as f:
+            entries = json.load(f)
+        for e in entries:
             path = os.path.normpath(os.path.join(base, e["ckpt"]))
             (self.entries.__setitem__(e["name"], path) if os.path.exists(path) else self.missing.append(e["name"]))
         torch.set_num_threads(max(1, min(8, os.cpu_count() or 1)))
@@ -57,7 +59,8 @@ class Zoo:
     def gain_env(self, sim: ImaginedDrive) -> ReplayEnv:
         """One replay environment (10-step horizon) shared by every model: the normalisation statistics are identical."""
         if self._gain_env is None:
-            split = json.load(open(os.path.join(self.cache, "split.json")))["val"]
+            with open(os.path.join(self.cache, "split.json")) as f:
+                split = json.load(f)["val"]
             self._gain_env = ReplayEnv(self.cache, self.data_dir, split, sim.cfg, sim.stats, horizon=10)
         return self._gain_env
 
@@ -165,10 +168,12 @@ def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.join(out_dir, f"drive_{slug(name)}_{zoo.ckpt_stamp(name)}_w{window}_{referee}")
     if os.path.exists(stem + ".gif") and os.path.exists(stem + ".json"):
-        return stem + ".gif", json.load(open(stem + ".json"))
+        with open(stem + ".json") as f:
+            return stem + ".gif", json.load(f)
     sim = zoo.sim(name)
     model, stats, cfg = sim.model, sim.stats, sim.cfg
-    split = json.load(open(os.path.join(zoo.cache, "split.json")))["val"]
+    with open(os.path.join(zoo.cache, "split.json")) as f:
+        split = json.load(f)["val"]
     env = ReplayEnv(zoo.cache, zoo.data_dir, split, cfg, stats, horizon=30, reactive=(referee == "reactive"))
     pol = ModelPlanner(model, stats, cfg, name=f"mpc:{name}")
     if progress:
@@ -189,7 +194,8 @@ def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress
     ims[0].save(stem + ".gif", save_all=True, append_images=ims[1:], duration=dur, loop=0)
     keep = {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in m.items()}
     keep = {k: (v.item() if hasattr(v, "item") else v) for k, v in keep.items()}
-    json.dump(keep, open(stem + ".json", "w"))
+    with open(stem + ".json", "w") as f:
+        json.dump(keep, f)
     return stem + ".gif", keep
 
 

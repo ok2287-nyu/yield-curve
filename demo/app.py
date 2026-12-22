@@ -55,7 +55,8 @@ def gif_html(data: bytes) -> str:
 
 
 def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
-    scenes = [s["label"] for s in json.load(open(os.path.join(HERE, "scenes.json")))["scenes"]]
+    with open(os.path.join(HERE, "scenes.json")) as f:
+        scenes = [s["label"] for s in json.load(f)["scenes"]]
     names = sorted(zoo.names, key=lambda n: "v4" not in n)             # the final recipe (v4) first in every list
     defaults = [n for n in names if n.startswith("MAE-ViT")] or names[:2]
 
@@ -73,7 +74,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             g = core.lead_gains(core.scene_gain(zoo, n, w))
             fmt = lambda k: f"{g[k]:+.2f}" if k in g else "n/a"
             rows.append([n, fmt(("brake", 2)), fmt(("go", 2)), fmt(("brake", 1)), fmt(("go", 1)),
-                         "" if g else "no lead car measurable in this scene (none in the lane, out of view, or faded)"])
+                         "" if g else "no lead car measurable in this scene at 1 s or 2 s"])
         return gif_html(core.leash_gif(results)), rows
 
     def run_drive(scene, name, referee, progress=gr.Progress()):
@@ -81,7 +82,8 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
         if not name:
             raise gr.Error("Select a model.")
         path, m = core.drive(zoo, name, w, referee, out_dir, progress)
-        return gif_html(open(path, "rb").read()), core.describe(m)
+        with open(path, "rb") as f:
+            return gif_html(f.read()), core.describe(m)
 
     with gr.Blocks(title="Yield Curve demo", analytics_enabled=False) as demo:
         gr.Markdown(INTRO)
@@ -96,7 +98,9 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             view = gr.HTML()
             gr.Markdown("**Lead-car action gain for this scene** (the report's diagnostic, same code): how far the model "
                         "moves the car ahead relative to how far it really moves between plans. 1 = correct, 0 = the car "
-                        "moves with the ego, negative = it moves the wrong way.")
+                        "moves with the ego, negative = it moves the wrong way. **n/a** = not measurable for that plan and time: the car "
+                        "ahead is not in the lane, moves less than 2 px between plans, has left the view, or has faded in the "
+                        "model's picture.")
             table = gr.Dataframe(headers=["Model", "Brake, 2 s", "Go, 2 s", "Brake, 1 s", "Go, 1 s", "Note"],
                                  interactive=False, wrap=True)
             go.click(run_leash, [scene, chosen, seed], [view, table])
