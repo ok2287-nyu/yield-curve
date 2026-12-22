@@ -409,8 +409,35 @@ All three contributors participated in project discussions and interpretation of
 \appendix
 \section{Agent Log}\label{app:agentlog}
 \small
-This log covers the MAE-ViT branch (Gaurav Kumar) and the verification evidence the team relied on. Entries refer to jobs, pull requests (PR) and files in the repository.
-% >>> Ojaswi Kaushik: add your part here, same three subsections (CNN, shared pipeline, invariance, latent-prior and controller work).
+This log covers the CNN and shared-pipeline work (Ojaswi Kaushik), the MAE-ViT branch (Gaurav Kumar) and the verification evidence the team relied on. Entries refer to jobs, pull requests (PR) and files in the repository.
+\subsection{Tooling and division of work (CNN and shared pipeline)}
+\textbf{Tooling.} Claude (Opus) in Claude Code sessions with a local clone of the repository and push access to feature branches, plus a project notes folder used as the agent's memory between sessions. The agent had no access to the HPC cluster or to rounD: the human submitted every job and pasted numeric logs back. Rendered frames and comparison sheets stayed on HPC (licence), so the agent worked from numeric outputs and the human judged the images.
+
+\textbf{Agent.} Wrote almost all CNN and shared code: the world model, two-stage training, the counterfactual losses v1--v4, the replay and reactive referees, planner, policy, fallback and headway guard, every diagnostic script (action gain, sharpness, commitment probe, latent oracle, KL decomposition, crash windows) and the E1-$\mu$ / E1-$\sigma$ experiments; about 110 commits across PRs 6--121. It proposed most experiments, wrote down a prediction before each run, read the outputs, and drafted the results notes and the report sections for this branch.
+
+\textbf{Human.} Set the design rules (the ego action enters only the transition; spatial latent; two-stage training; one change per run against a control), proposed the no-z-dropout ablation, chose which runs to make, submitted and recovered all jobs, reviewed and merged every PR, inspected images on HPC, and decided when to stop each line of work. An outside reviewer and Yair Schiff (pushforward) suggested several experiments; their suggestions were run as stated, and the results are reported whether they helped or not.
+
+\subsection{Where the agent failed (CNN and shared pipeline)}
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\parsep}{0pt}\setlength{\topsep}{2pt}
+\item \textbf{Design errors that cost runs.} (i) The stage-2 warm start set the latent projection to zero, so the reconstruction loss sent no gradient into the posterior and it collapsed (job 21572, KL $\approx$ 0.01). (ii) The design brief claimed a learned prior trains under a tiny $\beta$; with z-dropout the reconstruction loss also flows into the prior and pushes $\sigma_p\to0$. The agent caught this in its own review; a stop-gradient fixed it. (iii) Invariance v1 (PR 48) compared rollouts at the prior mean, a point training never visits; the model drew empty frames there and kept the leash in samples (found with PR 50).
+\item \textbf{Misread results.} v2's mass guard at about 0.62 was reported as fine; it was the fading that v4 later fixed. ``No lead car in 11 crash windows'' was wrong (there were leads, only no measured gain). A ring of uncertainty hotspots was a crop-edge artefact. ``Go/wait decisions accumulate over steps'' was jitter around a movement threshold. ``Braking is as uncertain as going near a car'' was wrong: braking was less uncertain, and uncertainty tracked risk. All were withdrawn in the notes.
+\item \textbf{Wrong numbers and comparisons.} The agent quoted the traffic-ahead subset (22 vs 8 crashes) as all windows (17 vs 6), and called v4 at 2$\times$ risk ``matched'' to E1-$\mu$B at 1$\times$ although v4 was more cautious (lag 0.23 vs 0.20 s). Both were corrected in later messages, the second only after the full sweep.
+\item \textbf{Code bugs.} A device mismatch in \texttt{cost.proximity\_mask} that only appeared on GPU (fixed in PR 52); late PRs had a missing import in a test and a broken loop in \texttt{crash\_windows.py}, caught before merge. Two jobs failed because they were submitted before \texttt{git pull} after a merge; the agent's instructions did not include the step until then.
+\item \textbf{Confident predictions that were wrong.} Recorded before the runs: pushforward would reduce 4\,s fading (it increased it: mass 0.50 $\to$ 0.32); the headway guard would leave v4 with 0--1 crashes (6 and 4); dropout would not rise before crashes (it did, 1--3\,s ahead); E1-$\mu$B would rank actions better at 4\,s (indistinguishable); 2 of 4 stage-2 ablation outcomes; and a best-of-$K$ threshold that the reviewer replaced with the exact binomial.
+\end{itemize}
+
+\subsection{Built or diagnosed by hand, and how the system was verified (CNN)}
+\textbf{By hand.} Running all CNN jobs and recovering failed nodes and cancelled jobs; class counts of road users on HPC, which closed a suspected rendering bug (pedestrians and cyclists have real sizes); judging prediction images on HPC; checking the agent's claims against the code and the logs before merging; and freezing experiments before writing.
+
+\textbf{Verification evidence.}
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\parsep}{0pt}\setlength{\topsep}{2pt}
+\item \emph{Tests.} The warm start reproduces stage 1 exactly; the deterministic model never reads future frames; prior rollouts never see future frames; kinematics agree between torch and numpy; the invariance masks are checked on a synthetic scene (\texttt{tests/test\_world\_model.py}, \texttt{test\_conventions.py}, \texttt{test\_invariance.py}).
+\item \emph{Baselines and controls.} Every learned result has an untrained or rule-based comparison run on the same windows: copy, warp, constant velocity, CTRV and blurred CTRV for forecasting; predict-then-warp, coasting and the human for closed loop; a risk-triggered fallback at the same firing rate as the uncertainty fallback (which showed the uncertainty acts as a risk detector); a risk-weight sweep and matched planner seeds for the 4\,s result.
+\item \emph{Noise floor.} Rerunning the crash diagnostic with the same seed and 1,000 windows changed front/side crash counts from 50 to 49 (v4) and 122 to 117 (anchor), from GPU nondeterminism in near-tied plan choices; differences of about $\pm2$ per 300 windows are therefore not claimed.
+\item \emph{Held-out test.} Recordings 21--23 were run once per experiment, after all choices were made on validation.
+\item \emph{Paired statistics.} Crash windows are compared pairwise (exact McNemar), with the independence assumption stated.
+\end{itemize}
+
 % >>> Vaibhav Chaudhari: add your part here, same three subsections (scratch ViT, consolidation, report).
 
 \subsection{Tooling and division of work (MAE-ViT)}
