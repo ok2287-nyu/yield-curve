@@ -78,7 +78,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             note = ("" if b and o else "no lead car measurable at 2 s in this scene" if not (b or o)
                     else "the other plan is not measurable here (car moved < 2 px, left the view, or faded)")
             rows.append([n, fmt(("brake", 2)), fmt(("go", 2)), note])
-        return gif_html(core.leash_gif(results)), rows
+        return gif_html(core.leash_gif(results)), rows, ""
 
     def run_drive(scene, name, referee, progress=gr.Progress()):
         w = parse_window(scene)
@@ -96,6 +96,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                 chosen = gr.CheckboxGroup(names, value=defaults, label="Models")
                 seed = gr.Number(0, precision=0, label="Sample seed")
             go = gr.Button("Imagine the three plans", variant="primary")
+            status = gr.Markdown(min_height=70)        # the progress bar lives here, above the animation
             view = gr.HTML()
             gr.Markdown("**Lead-car action gain for this scene** (the report's diagnostic, same code): how far the model "
                         "moves the car ahead relative to how far it really moves between plans. 1 = correct, 0 = the car "
@@ -104,16 +105,16 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                         "model's picture.")
             table = gr.Dataframe(headers=["Model", "Lead-car gain, brake, 2 s", "Lead-car gain, go, 2 s", "Note"],
                                  interactive=False, wrap=True)
-            go.click(run_leash, [scene, chosen, seed], [view, table])
+            go.click(run_leash, [scene, chosen, seed], [view, table, status], show_progress_on=[status])
         with gr.Tab("Closed-loop drive"):
             with gr.Row():
                 scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
                 model2 = gr.Radio(names, value=(defaults[0] if defaults else None), label="Planner's world model")
                 ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users")
             go2 = gr.Button("Drive 6 s (about 30 s the first time, instant after)", variant="primary")
-            info = gr.Markdown()
+            info = gr.Markdown(min_height=70)           # progress bar, then the outcome, above the video
             view2 = gr.HTML()
-            go2.click(run_drive, [scene2, model2, ref], [view2, info])
+            go2.click(run_drive, [scene2, model2, ref], [view2, info], show_progress_on=[info])
         with gr.Tab("About"):
             gr.Markdown(ABOUT)
             gr.Markdown("**Models loaded:** " + ", ".join(names) + (
