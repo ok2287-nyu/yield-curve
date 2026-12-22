@@ -241,7 +241,7 @@ In the scratch ViT open-loop 10\% run, ordinary replay gives 49 front and 52 fro
 
 The intervention does not consistently reduce rear impacts. CNN reactive rear collisions increase from 7 to 10 while ViT decreases from 7 to 6; in replay ViT rear collisions increase from 8 to 14. MAE-ViT rear impacts increase from 7 to 12 in replay and from 7 to 11 in reactive evaluation (300 windows).
 
-For MAE-ViT, paired window-level results give 29 anchor-only versus 2 v4-only front collisions in replay and 32 versus 3 in reactive evaluation. Paired exact McNemar tests yield approximately $4.6\times10^{-7}$ and $4.2\times10^{-7}$. The repository README's $p$-values ($4\times10^{-5}$ for MAE-ViT, $3.5\times10^{-5}$ for scratch ViT) reproduce as unpaired Fisher exact tests on the two counts and are not comparable with these paired values. These nominal values assume independent paired observations, which may not hold for overlapping windows or shared recording conditions. They are supporting descriptive evidence, not independent replication across seeds or locations.
+For MAE-ViT, paired window-level results give 29 anchor-only versus 2 v4-only front collisions in replay and 32 versus 3 in reactive evaluation. Paired exact McNemar tests yield approximately $4.6\times10^{-7}$ and $4.2\times10^{-7}$. These nominal values assume independent paired observations, which may not hold for overlapping windows or shared recording conditions. They are supporting descriptive evidence, not independent replication across seeds or locations.
 
 \subsection{Held-out CNN and baselines}
 \begin{table}[t]
