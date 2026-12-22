@@ -1,0 +1,200 @@
+"""Engine of the local demo: model registry, the "leash" comparison and the closed-loop drive.
+
+No Gradio in here, so everything can be run and tested from a script. Everything it draws is rendered from rounD data:
+it must stay on the machine that holds the licensed data (see demo/README.md).
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+for p in (ROOT, os.path.join(ROOT, "scripts")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import numpy as np
+import pandas as pd
+import torch
+from PIL import Image, ImageDraw
+
+from roundabout_wm.controller.cost import CostConfig, predicted_gap
+from roundabout_wm.controller.planner import ModelPlanner
+from roundabout_wm.controller.replay import ReplayEnv
+from roundabout_wm.sim import ImaginedDrive, to_rgb
+
+PLANS = (("brake -3 m/s2", -3.0), ("coast 0", 0.0), ("go +1.5 m/s2", 1.5))
+STEPS = 20           # 4 s: the horizon the models are trained for
+CHECK = 10           # the 2 s mark used for the lead-gap readout
+GAP_TOO_SMALL = 0.5  # m: ignore plan pairs whose ego travel differs by less than this
+
+
+# ---- model registry ----------------------------------------------------------------------------------------------
+class Zoo:
+    """The models listed in a JSON file ([{"name": ..., "ckpt": path relative to the JSON}]); missing files are skipped
+    and reported, so models can be added as their checkpoints arrive."""
+
+    def __init__(self, models_json: str, cache: str, data_dir: str, device: str = "cpu"):
+        self.cache, self.data_dir, self.device = cache, data_dir, device
+        base = os.path.dirname(os.path.abspath(models_json))
+        self.entries, self.missing, self._sims = {}, [], {}
+        for e in json.load(open(models_json)):
+            path = os.path.normpath(os.path.join(base, e["ckpt"]))
+            (self.entries.__setitem__(e["name"], path) if os.path.exists(path) else self.missing.append(e["name"]))
+        torch.set_num_threads(max(1, min(8, os.cpu_count() or 1)))
+
+    @property
+    def names(self) -> list[str]:
+        return list(self.entries)
+
+    def sim(self, name: str) -> ImaginedDrive:
+        if name not in self._sims:
+            self._sims[name] = ImaginedDrive.load(self.entries[name], self.cache, self.data_dir, "val", self.device)
+        return self._sims[name]
+
+    def ckpt_stamp(self, name: str) -> str:
+        return str(int(os.path.getmtime(self.entries[name])))
+
+
+def slug(text: str) -> str:
+    return "".join(c if c.isalnum() else "_" for c in text).strip("_")
+
+
+# ---- the leash comparison ----------------------------------------------------------------------------------------
+@torch.no_grad()
+def leash_rollouts(sim: ImaginedDrive, window: int, seed: int = 0) -> dict:
+    """Same real 2 s warm-up, then three ego plans imagined for 4 s, plus the real log for reference."""
+    rc, cc = sim.cfg.render, CostConfig()
+    sim.reset(window, seed=seed)
+    warm = list(sim.history)
+    sim.save("demo_start")
+    out = {"warm": warm, "plans": {}, "window": window, "rec": sim.rec}
+    for label, acc in PLANS:
+        sim.restore("demo_start")
+        sim.reseed(seed)
+        frames, s_check = [], None
+        for k in range(STEPS):
+            frames.append(sim.step(accel=acc, curvature=None))
+            if k == CHECK - 1:
+                s_check = sim.s
+        gap = float(predicted_gap(frames[CHECK - 1][1].float(), rc, cc))
+        out["plans"][label] = dict(frames=frames, s=s_check, gap=gap)
+    sim.restore("demo_start")
+    truth = []
+    for k in range(STEPS):
+        sim.t = k + 1
+        truth.append(sim.truth())
+    sim.restore("demo_start")
+    out["truth"] = truth
+    return out
+
+
+def lead_response(res: dict) -> dict:
+    """One-scene analogue of the action-gain diagnostic. At 2 s the ego has travelled s_go under 'go' and s_brake under
+    'brake'. If the car ahead does not react to the ego, the gap to it must differ by exactly that distance, so
+    (gap_brake - gap_go) / (s_go - s_brake) is 1 for a correct model and near 0 when the car moves with the ego
+    (the leash). It is an illustration for one scene, not the benchmark metric (which is a median over many cases)."""
+    brake, go = res["plans"][PLANS[0][0]], res["plans"][PLANS[2][0]]
+    d_s = go["s"] - brake["s"]
+    gb, gg = brake["gap"], go["gap"]
+    if not (np.isfinite(gb) and np.isfinite(gg)):
+        return dict(gap_brake=gb, gap_go=gg, d_ego=d_s, ratio=None, note="no car ahead in the lane at 2 s in at least one plan")
+    if d_s < GAP_TOO_SMALL:
+        return dict(gap_brake=gb, gap_go=gg, d_ego=d_s, ratio=None, note="the plans barely differ in ego travel")
+    return dict(gap_brake=gb, gap_go=gg, d_ego=d_s, ratio=(gb - gg) / d_s, note="")
+
+
+def _tile(frame, caption: str, scale: int, sub: str = "") -> Image.Image:
+    if frame is None:
+        body = np.zeros((64 * scale, 64 * scale, 3), np.uint8)
+    else:
+        body = to_rgb(frame, scale)
+    cap = 15
+    im = Image.new("RGB", (64 * scale, 64 * scale + cap), (22, 22, 22))
+    im.paste(Image.fromarray(body), (0, cap))
+    d = ImageDraw.Draw(im)
+    d.text((3, 2), caption, fill=(235, 235, 235))
+    if sub:
+        d.text((3, cap + 3), sub, fill=(255, 205, 90))
+    return im
+
+
+def leash_gif(results: list[tuple[str, dict]], scale: int = 3) -> bytes:
+    """Rows = models; columns = the real log, then each plan. 10 real warm-up frames, then 20 imagined ones."""
+    n_warm = len(results[0][1]["warm"])
+    frames = []
+    for t in range(n_warm + STEPS):
+        rows = []
+        for name, res in results:
+            k = t - n_warm
+            sub = "real warm-up" if k < 0 else f"+{(k + 1) * 0.2:.1f} s"
+            tiles = [_tile(res["warm"][t] if k < 0 else res["truth"][k], f"{name} | real log", scale, sub)]
+            for label, _ in PLANS:
+                fr = res["warm"][t] if k < 0 else res["plans"][label]["frames"][k]
+                tiles.append(_tile(fr, f"{name} | {label}", scale, sub))
+            rows.append(np.concatenate([np.asarray(x) for x in tiles], 1))
+        frames.append(Image.fromarray(np.concatenate(rows, 0)))
+    dur = [200] * len(frames)
+    dur[0], dur[n_warm - 1], dur[-1] = 600, 500, 1500
+    buf = io.BytesIO()
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=dur, loop=0)
+    return buf.getvalue()
+
+
+# ---- closed-loop drive -------------------------------------------------------------------------------------------
+def _background(data_dir: str, rec: int, cfg):
+    import cv2
+    meta = pd.read_csv(os.path.join(data_dir, f"{rec:02d}_recordingMeta.csv"))
+    m = float(meta["orthoPxToMeter"].iloc[0]) * cfg.data.background_scale_down
+    return cv2.imread(os.path.join(data_dir, f"{rec:02d}_background.png"), cv2.IMREAD_GRAYSCALE), m
+
+
+def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress=None) -> tuple[str, dict]:
+    """One closed-loop MPC episode (6 s) among the logged road users, drawn as the three-panel video of the
+    presentation. Results are cached on disk, so a repeated request is instant. -> (gif path, metrics)."""
+    import drive_video as dv
+    os.makedirs(out_dir, exist_ok=True)
+    stem = os.path.join(out_dir, f"drive_{slug(name)}_{zoo.ckpt_stamp(name)}_w{window}_{referee}")
+    if os.path.exists(stem + ".gif") and os.path.exists(stem + ".json"):
+        return stem + ".gif", json.load(open(stem + ".json"))
+    sim = zoo.sim(name)
+    model, stats, cfg = sim.model, sim.stats, sim.cfg
+    split = json.load(open(os.path.join(zoo.cache, "split.json")))["val"]
+    env = ReplayEnv(zoo.cache, zoo.data_dir, split, cfg, stats, horizon=30, reactive=(referee == "reactive"))
+    pol = ModelPlanner(model, stats, cfg, name=f"mpc:{name}")
+    if progress:
+        progress(0.05, desc="planning and driving (about 1 s per decision)")
+    steps = dv.run_recorded(env, pol, int(window))
+    m = env.metrics()
+    if progress:
+        progress(0.6, desc="imagining the model's view")
+    imag, anchor_of = dv.imagination(model, stats, cfg, env, steps, 10, 4, 0)
+    bg, bg_m = _background(zoo.data_dir, env.rec_id, cfg)
+    if progress:
+        progress(0.75, desc="drawing the frames")
+    frames = dv.frames_for_episode(env, steps, imag, anchor_of, f"MPC: {name}", bg, bg_m, cfg, "samples",
+                                   f"   ({'reactive' if referee == 'reactive' else 'log replay'})")
+    ims = [Image.fromarray(f).resize((f.shape[1] * 2 // 3, f.shape[0] * 2 // 3)) for f in frames]
+    dur = [250] * len(ims)
+    dur[0], dur[-1] = 800, 2500
+    ims[0].save(stem + ".gif", save_all=True, append_images=ims[1:], duration=dur, loop=0)
+    keep = {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in m.items()}
+    keep = {k: (v.item() if hasattr(v, "item") else v) for k, v in keep.items()}
+    json.dump(keep, open(stem + ".json", "w"))
+    return stem + ".gif", keep
+
+
+def describe(m: dict) -> str:
+    hits = [c for c in ("front", "side", "rear") if m.get(f"col_{c}")]
+    if hits:
+        first = min((m[f"t_{c}"] for c in hits if m.get(f"t_{c}") is not None), default=None)
+        crash = f"**collision: {'/'.join(hits)}**" + (f" at {first:.1f} s" if first is not None else "")
+    else:
+        crash = "**no collision**"
+    prog = f"{m['progress']:.2f}" if m.get("progress") is not None else "n/a"
+    gap = f"{m['min_gap']:.1f} m" if m.get("min_gap") is not None else "n/a"
+    return (f"{crash} | episode ended: {m.get('reason')} after {m.get('steps')} steps | "
+            f"progress vs the human: {prog} | minimum gap: {gap}")

@@ -1,0 +1,8 @@
+[
+  {"name": "MAE-ViT anchor", "ckpt": "../../vit_mae_sto_anchor/last.pt"},
+  {"name": "MAE-ViT v4",     "ckpt": "../../vit_mae_v4/last.pt"},
+  {"name": "CNN anchor",     "ckpt": "../../ab_anchor/last.pt"},
+  {"name": "CNN v4",         "ckpt": "../../ab_inv4_01/last.pt"},
+  {"name": "ViT anchor",     "ckpt": "../../vit_sto_wandb_s0/best.pt"},
+  {"name": "ViT v4",         "ckpt": "../../vit_sto_inv4_wandb_s0/best.pt"}
+]

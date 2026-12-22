@@ -1,0 +1,133 @@
+"""Local Gradio demo of the Yield Curve project.
+
+    python demo/app.py --cache ../demo_cache --data_dir ../round-dataset-v1.1/data
+
+Everything on screen is rendered from rounD data, so the app is for the licensed machine only: it binds to localhost,
+never creates a public share link, and keeps analytics off. See demo/README.md.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import gradio as gr
+
+import core
+
+INTRO = """## Yield Curve: does a world model learn how other drivers react to the ego car?
+A learned world model of roundabout traffic (64x64 ego-centred bird's-eye frames, 0.2 s steps). Given the same real
+2 s of context, it imagines what the other road users do for 4 s under different ego actions.
+**The leash:** the *anchor* model lets the car ahead move together with the ego, so braking or accelerating hardly
+changes the gap. The *v4* recipe (counterfactual invariance) fixes most of it.
+Everything shown is rendered from the rounD recordings (validation recordings 18-20) and must stay on this machine."""
+
+ABOUT = """### How to read this demo
+* **The leash tab** imagines three ego plans from the same moment. If the car ahead does not react to the ego, the gap
+  to it must differ between *brake* and *go* by exactly the distance the ego travels differently. The table reports
+  that ratio at 2 s: **1 = correct, 0 = the car moves with the ego, negative = it moves away when the ego speeds up.**
+  It is a one-scene illustration. The benchmark number in the report is the median over many cases (lead-car gain
+  under "go" at 2 s: MAE-ViT 0.35 for the anchor, 0.75 for v4).
+* **The drive tab** runs the model-predictive controller (6 acceleration plans, replanned every 0.2 s) among the
+  logged road users for 6 s. *Log replay*: others follow their recordings. *Reactive*: others brake for the ego.
+  Report numbers over 300 validation windows: front collisions of the MAE-ViT planner 37 (anchor) to 10 (v4).
+* The scenes listed are chosen to show the difference, **and a few where v4 also crashes**. One scene is not evidence;
+  the statistics are in the report.
+* Known limits: cars fade after about 3 s of imagination; cut-ins at roundabout entries are not fixed by v4."""
+
+
+def parse_window(text: str) -> int:
+    m = re.match(r"\s*(\d+)", str(text))
+    if not m:
+        raise gr.Error("Pick a scene from the list or type a window number (0 to 17373).")
+    return int(m.group(1))
+
+
+def gif_html(data: bytes) -> str:
+    b64 = base64.b64encode(data).decode()
+    return f'<img src="data:image/gif;base64,{b64}" style="width:100%;image-rendering:pixelated"/>'
+
+
+def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
+    scenes = [s["label"] for s in json.load(open(os.path.join(HERE, "scenes.json")))["scenes"]]
+    names = zoo.names
+    defaults = [n for n in names if n.startswith("MAE-ViT")] or names[:2]
+
+    def run_leash(scene, chosen, seed, progress=gr.Progress()):
+        w = parse_window(scene)
+        if not chosen:
+            raise gr.Error("Select at least one model.")
+        results = []
+        for i, n in enumerate(chosen):
+            progress((i + 0.2) / len(chosen), desc=f"imagining with {n}")
+            results.append((n, core.leash_rollouts(zoo.sim(n), w, int(seed))))
+        rows = []
+        for n, r in results:
+            lr = core.lead_response(r)
+            rows.append([n, f"{lr['gap_brake']:.1f}", f"{lr['gap_go']:.1f}", f"{lr['d_ego']:.1f}",
+                         "n/a" if lr["ratio"] is None else f"{lr['ratio']:+.2f}", lr["note"]])
+        return gif_html(core.leash_gif(results)), rows
+
+    def run_drive(scene, name, referee, progress=gr.Progress()):
+        w = parse_window(scene)
+        if not name:
+            raise gr.Error("Select a model.")
+        path, m = core.drive(zoo, name, w, referee, out_dir, progress)
+        return gif_html(open(path, "rb").read()), core.describe(m)
+
+    with gr.Blocks(title="Yield Curve demo", analytics_enabled=False) as demo:
+        gr.Markdown(INTRO)
+        if zoo.missing:
+            gr.Markdown(f"*Models not loaded (checkpoint file not found): {', '.join(zoo.missing)}.*")
+        with gr.Tab("The leash"):
+            with gr.Row():
+                scene = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
+                chosen = gr.CheckboxGroup(names, value=defaults, label="Models")
+                seed = gr.Number(0, precision=0, label="Sample seed")
+            go = gr.Button("Imagine the three plans", variant="primary")
+            view = gr.HTML()
+            table = gr.Dataframe(headers=["Model", "Gap at 2 s, brake (m)", "Gap at 2 s, go (m)",
+                                          "Ego travel difference (m)", "Lead response (1 = correct)", "Note"],
+                                 interactive=False, wrap=True)
+            go.click(run_leash, [scene, chosen, seed], [view, table])
+        with gr.Tab("Closed-loop drive"):
+            with gr.Row():
+                scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
+                model2 = gr.Radio(names, value=(defaults[0] if defaults else None), label="Planner's world model")
+                ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users")
+            go2 = gr.Button("Drive 6 s (about 30 s the first time, instant after)", variant="primary")
+            view2 = gr.HTML()
+            info = gr.Markdown()
+            go2.click(run_drive, [scene2, model2, ref], [view2, info])
+        with gr.Tab("About"):
+            gr.Markdown(ABOUT)
+    demo.queue(default_concurrency_limit=1)
+    return demo
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--cache", required=True, help="cache built by scripts/build_cache.py (validation recordings are enough)")
+    p.add_argument("--data_dir", required=True, help="the rounD data folder")
+    p.add_argument("--models", default=os.path.join(HERE, "models.json"))
+    p.add_argument("--out_dir", default=None, help="where finished drives are cached (default: next to the cache)")
+    p.add_argument("--port", type=int, default=7860)
+    a = p.parse_args()
+    if not os.path.exists(a.models):
+        raise SystemExit(f"{a.models} not found: copy demo/models.example.json to demo/models.json and edit the paths")
+    zoo = core.Zoo(a.models, a.cache, a.data_dir)
+    if not zoo.names:
+        raise SystemExit("no checkpoint found; check the paths in " + a.models)
+    out_dir = a.out_dir or os.path.join(os.path.dirname(os.path.abspath(a.cache)), "demo_out")
+    demo = build(zoo, out_dir)
+    demo.launch(server_name="127.0.0.1", server_port=a.port, share=False)
+
+
+if __name__ == "__main__":
+    main()
