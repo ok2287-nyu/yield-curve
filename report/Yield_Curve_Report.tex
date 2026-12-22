@@ -21,6 +21,7 @@
 \begin{abstract}
 A driving world model must predict not only what will happen next, but what would happen if the ego vehicle chose a different action. Training on observed trajectories does not guarantee this distinction: ego actions and surrounding traffic behavior are correlated. We study this problem in roundabout scenarios from the rounD dataset using a recurrent stochastic occupancy predictor with three visual encoders: a convolutional network (CNN), a vision transformer (ViT), and a masked-autoencoder-pretrained ViT (MAE-ViT). Our action-response diagnostic reveals that a conventional stochastic predictor underestimates the relative displacement of a lead vehicle when the ego accelerates. We introduce masked counterfactual invariance, which preserves the world-frame occupancy of nonreactive traffic under changes to ego action. On validation, the lead-car acceleration gain at two seconds increases from 0.34 to approximately 0.69 for CNN, 0.37 to 0.76 for ViT, and 0.35 to 0.75 for MAE-ViT. Front-collision counts in the reactive validation evaluations (235 traffic windows for CNN and ViT, all 300 windows for MAE-ViT) decrease from 43 to 10, 39 to 11, and 39 to 10, respectively. These improvements accompany higher pixel error and do not resolve excessive roundabout cut-ins. We also diagnose a separate long-horizon failure: a learned latent prior increasingly loses traffic that its posterior can reconstruct. Targeted prior-mean distillation improves four-second CNN occupancy commitment and reduces collisions in a four-second planner, although matched-caution comparisons temper the latter result. Our findings motivate planning-oriented diagnostics alongside conventional video prediction metrics.
 \end{abstract}
+\noindent\textbf{Track: Agent Track. Format: research project.} The Agent Log is in Appendix~\ref{app:agentlog}.
 \section{Introduction}
 Consider an ego vehicle following another vehicle as both approach a roundabout. If the ego accelerates while the lead vehicle maintains its speed, the gap should decrease. An action-conditioned world model should represent this geometric consequence even if accelerating in the recorded dataset normally occurs when traffic ahead is moving away. However, a predictor trained to reproduce observed frames may exploit the statistical association instead of learning the correct response to a changed action. It predicts the lead vehicle moving away as the ego accelerates, making the two vehicles appear to move together. We refer to this failure as the \emph{leash effect}.
 
@@ -403,4 +404,42 @@ All three contributors participated in project discussions and interpretation of
 \bibitem{mae} K. He et al., Masked Autoencoders Are Scalable Vision Learners, \emph{CVPR}, 2022.
 \bibitem{dagger} S. Ross, G. J. Gordon, and J. A. Bagnell, A Reduction of Imitation Learning and Structured Prediction to No-Regret Online Learning, \emph{AISTATS}, 2011.
 \end{thebibliography}
+
+\clearpage
+\appendix
+\section{Agent Log}\label{app:agentlog}
+\small
+This log covers the MAE-ViT branch (Gaurav Kumar) and the verification evidence the team relied on. Entries refer to jobs, pull requests (PR) and files in the repository.
+% >>> Ojaswi Kaushik: add your part here, same three subsections (CNN, shared pipeline, invariance, latent-prior and controller work).
+% >>> Vaibhav Chaudhari: add your part here, same three subsections (scratch ViT, consolidation, report).
+
+\subsection{Tooling and division of work (MAE-ViT)}
+\textbf{Tooling.} Claude Code, a command-line coding agent with shell and file access, working in a local clone of the repository. The agent had no access to the NYU HPC cluster: the human submitted every job from the Cloud Bursting portal and pasted logs back for the agent to read. About 10.9 of the 300 allotted A100-hours were used.
+
+\textbf{Agent.} Wrote the ViT encoder, the MAE module and pretraining script, their tests and batch scripts (PRs 4 and 5); drafted the commands for each run; read job logs and evaluation outputs; computed the paired significance tests from the per-window files; and drafted the results documents (PRs 94, 122, 124) and the report corrections (PRs 125--127).
+
+\textbf{Human.} Decided which runs to make and when, submitted and monitored all jobs, recovered from cluster failures, inspected the reconstruction images, made the decisions to supersede a run and to keep derived per-window files out of the repository, reviewed and merged every pull request, and was responsible for explaining the code.
+
+\subsection{Where the agent failed (MAE-ViT)}
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\parsep}{0pt}\setlength{\topsep}{2pt}
+\item \textbf{GPU-only bug.} The MAE module passed its CPU tests but crashed at step 0 on the A100 (job 12010): under bf16 autocast the mask token and the visible tokens had different dtypes in a scatter. Fixed in PR 5 with a regression test. CPU tests without autocast cannot see this class of bug.
+\item \textbf{Stale recipe.} The stage-2 plan used an outdated copy of the recipe (no prior anchor, 50k steps). The 50k-step run (job 31335, about 3.4 A100-hours) ended with the prior standard deviation stuck at 20.086, the symptom the training protocol lists for a missing anchor. The frozen recipe was found on the main branch and the run was repeated (job 57183: standard deviation 1.37). The old run is kept in the results document as superseded and is used nowhere.
+\item \textbf{False attribution.} The agent said \texttt{crash\_check.py} and \texttt{crash\_sheet.py} check whether followers overlap the ego in sampled futures. They analyse counterfactual crashing plans. The error surfaced only when the human asked to run them: the agent then read the scripts and withdrew the claim. A mislabelled pointer to \texttt{crash\_check.py} had already reached a merged results document (PR 94) and was removed in PR 122. The scripts were not run.
+\item \textbf{Overstated check.} A stage-2 health check, ``mass at 4\,s rising'', was first reported as failed. It reflects the known 4\,s fading that all stochastic models show, and the document now says so.
+\item \textbf{Unverified explanation.} Two quoted figures differ in the last digit between runs of the same script on the same checkpoint (anchor 2\,s mass .81 vs .80; 4\,s ladder kept .39 vs .38), run on different machines (A100 and RTX 2080 Ti). The agent first attributed this to an ``earlier run'', then to ``a different sample''. Neither was tested; sampling noise and hardware numerics were not separated. We quote the evaluation files and note the difference.
+\end{itemize}
+
+\subsection{Built or diagnosed by hand, and how the system was verified}
+\textbf{By hand.} Running and recovering the cluster jobs (node-start failures in jobs 23012 and 23073, two jobs held by Slurm, 31309 and 31324, and job 67210, whose portal status read ``Completed'' while \texttt{sacct} showed \texttt{NODE\_FAIL}); reading the reconstructions to judge what MAE learned (roads yes, hidden cars only roughly); and deciding to rerun the anchor evaluation on a university GPU server when the cluster queue stalled, rebuilding the cache there and deleting the data afterwards (licence).
+
+\textbf{Verification evidence.}
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\parsep}{0pt}\setlength{\topsep}{2pt}
+\item \emph{Acceptance test.} In log replay the human's exact logged policy has no front or side collisions, so a controller's collisions are not labelling noise (\texttt{replay\_eval.py}, the ``human'' rows).
+\item \emph{Data.} The cache used for the MAE-ViT runs matched the reference counts exactly (22 recordings, 10,428 ego tracks, 793,957 frames; 70,873 / 17,374 / 14,309 train / validation / test windows) before any training; the rebuilt cache on the second machine matched too.
+\item \emph{Reproduction.} The anchor evaluation on a different GPU (RTX 2080 Ti) reproduced the A100 sharpness numbers, and its window identifiers were identical to those of the A100 v4 run.
+\item \emph{Statistics.} The paired McNemar tests were computed from per-window outputs, not copied; their independence assumption is stated in the text. Closed-loop reruns differ by about two front collisions per 300 windows, so small differences between encoders are not claimed.
+\item \emph{Training health checks.} The protocol's checks (KL above zero, prior standard deviation about 1--3, posterior error below prior, positive action sensitivity, ELBO flattening) flagged the stale-recipe run.
+\item \emph{Tests.} 45 test files, including kinematics (torch equals numpy), no future leakage, stop-gradient, the encoder contract and MAE.
+\item \emph{Splits and provenance.} Verified test results exist for the CNN only (run once, after choices on validation); MAE-ViT and scratch ViT are validation only and are not pooled with them. The supplement records that predictions were written down before runs. Every MAE number in the report was rechecked against the raw evaluation outputs.
+\end{itemize}
 \end{document}
