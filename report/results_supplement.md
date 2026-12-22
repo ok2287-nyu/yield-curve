@@ -399,7 +399,7 @@ The open-loop ViT MPC had 49 front, 52 front-or-side and 10 rear collisions in t
 
 ### Held-out result provenance
 
-The repository README reports 30 → 6 test collisions (p = 3.5×10⁻⁵), and 31 → 4 for a second seed, under its front/side collision heading. These are README-reported values only. The detailed scratch-ViT record covers validation, so the test denominator, collision category, checkpoint, and seed definition are not independently corroborated. Do not pool with verified validation or CNN test results. The half-weight invariance run is unverified, not a measured negative result.
+The repository README lists 30 → 6 test collisions for the scratch ViT, and 31 → 4 for a second seed, as previously reported values marked not independently verified. These are README-reported values only. The detailed scratch-ViT record covers validation, so the test denominator, collision category, checkpoint, and seed definition are not independently corroborated. Do not pool with verified validation or CNN test results. The half-weight invariance run is unverified, not a measured negative result.
 
 ## MAE-ViT
 
