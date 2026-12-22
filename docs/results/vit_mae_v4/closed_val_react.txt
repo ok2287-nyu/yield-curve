@@ -1,0 +1,21 @@
+model planners: {'w_col': 10.0, 'w_prox': 1.0, 'w_prog': 0.5, 'w_acc': 0.02, 'w_jerk': 0.01, 'w_epi': 0.5, 'epi_thresh': 0.0, 'prox_base': 4.0, 'prox_time': 0.5, 'prox_half_width': 2.5, 'v_max': 10.0, 'a_lat': 2.0, 'ego_length': 4.5, 'ego_width': 1.8, 'w_yield': 0.0, 'yield_tc': 3.07, 'yield_v': 7.0}
+  25/300 windows  50/300 windows  75/300 windows  100/300 windows  125/300 windows  150/300 windows  175/300 windows  200/300 windows  225/300 windows  250/300 windows  275/300 windows  300/300 windows
+[all] 300 windows
+  policy                      front   side   rear  gap<2m  minGap  hardBr  progr  lag s  freeze
+  human                       0.000  0.000  0.000   0.090     6.0   0.007   1.00   0.00   0.000
+  coast                       0.037  0.027  0.117   0.167     5.9   0.000   0.87   0.86   0.013
+  mpc:vit_mae_v4              0.033  0.020  0.037   0.207     6.0   0.000   1.01  -0.12   0.000
+
+model planners: share of steps each plan was picked; imagined risk of the picks (mean)
+                pick_brake  pick_gentle  pick_coast  pick_nudge  pick_go  pick_hold  imagined_risk
+policy                                                                                            
+mpc:vit_mae_v4       0.002        0.024       0.204       0.244    0.063      0.464          0.474
+
+[traffic: human had a road user < 15 m ahead] 235 windows
+  policy                      front   side   rear  gap<2m  minGap  hardBr  progr  lag s  freeze
+  human                       0.000  0.000  0.000   0.115     5.2   0.004   1.00   0.00   0.000
+  coast                       0.047  0.034  0.115   0.213     4.8   0.000   0.83   0.97   0.017
+  mpc:vit_mae_v4              0.043  0.026  0.047   0.264     4.8   0.000   1.02  -0.14   0.000
+
+acceptance: the human never collides front/side
+wrote runs/encoder_eval/vit_mae_v4/closed_val_react.csv

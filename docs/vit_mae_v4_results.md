@@ -2,7 +2,8 @@
 
 Companion to `docs/vit_mae_results.md` (pretraining, stage 1, stage 2). Numbers only: no images, checkpoints or
 per-window files are in the repo (rounD-derived). The raw text outputs and per-window CSVs are in `enc_results.tgz`
-(24 files, `runs/encoder_eval/{vit_mae_anchor,vit_mae_v4}/`), sent to the team.
+(24 files, `runs/encoder_eval/{vit_mae_anchor,vit_mae_v4}/`), sent to the team. The 16 text outputs are also in
+`docs/results/` (see `docs/results/vit_mae_README.md`).
 
 ## Setup
 

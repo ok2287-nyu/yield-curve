@@ -1,0 +1,16 @@
+
+vit_mae_sto_anchor: 3000 windows, horizon 2.0 s, 'stays' = still there after 4.0 s; 'starts' = more than 30% of its spot empty
+  all: 795 stopped road users: start within 2 s 297, start later 201, stay 297
+    sigma_p at step 1: starters 1.544 vs stayers 1.490 | AUROC start_2s vs stays 0.61, vs everyone else 0.60
+    KL      at step 1: starters 0.107 vs stayers 0.097 | AUROC start_2s vs stays 0.50, vs everyone else 0.51
+    imagined futures (8 prior samples each): share of samples where it drives off within 2 s / where it vanishes instead
+      truly start within 2 s  drives off 0.93   vanishes 0.04   (n 297)
+      truly start 2-4 s       drives off 0.81   vanishes 0.03   (n 201)
+      truly stays             drives off 0.78   vanishes 0.03   (n 297)
+    AUROC of 'share of samples that drive off', start_2s vs stays: 0.63
+    timing where the samples drive off: imagined step 4.3 vs true 5.2 (+1 = 0.2 s later), n 291
+    sigma_p aligned to the start (k - k*): starters / stayers at the same steps (n)
+    -4: 1.822/1.720 (222)  -3: 1.877/1.743 (259)  -2: 1.949/1.777 (275)  -1: 2.009/1.797 (289)  +0: 2.051/1.814 (297)
+    where the starters were (6 m bins): (75, -75) n58, (87, -21) n46, (111, -51) n28, (51, -45) n24, (75, -81) n21, (117, -51) n17
+
+wrote yield_starts_<run>.csv and yield_starts.png to /scratch/gk2839/yield/roundabout_wm/runs/vit_mae_sto_anchor

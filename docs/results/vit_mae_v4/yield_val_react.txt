@@ -1,0 +1,20 @@
+ring (fitted on 16 recordings): centre (81.4, -47.4) m, band 17.4-22.4 m (mid 20.1), direction counter-clockwise, 252079 band points
+   rec 02 alone: centre (81.2, -47.0), band 17.9-22.6, direction +1
+   rec 03 alone: centre (81.3, -47.4), band 17.4-22.3, direction +1
+   rec 04 alone: centre (81.5, -47.2), band 17.4-22.5, direction +1
+   rec 05 alone: centre (81.5, -47.0), band 17.3-22.6, direction +1
+circulating speed (band, moving along the ring): median 7.4 m/s (255211 points)
+human entries: 6677 cars (19% free: no ring traffic within 10 s); 549 waited and declined a lag; accepted lag (non-free) median 3.78 s, rejected median 2.53 s
+critical gap t_c = 3.07 s (Raff); human short-gap entries (accepted < t_c) 27.3% of all entries
+
+300 val entry windows (reactive referee)
+model planners: {'w_col': 10.0, 'w_prox': 1.0, 'w_prog': 0.5, 'w_acc': 0.02, 'w_jerk': 0.01, 'w_epi': 0.5, 'epi_thresh': 0.0, 'prox_base': 4.0, 'prox_time': 0.5, 'prox_half_width': 2.5, 'v_max': 10.0, 'a_lat': 2.0, 'ego_length': 4.5, 'ego_width': 1.8, 'w_yield': 0.0, 'yield_tc': 3.07, 'yield_v': 7.0}
+  25/300 windows  50/300 windows  75/300 windows  100/300 windows  125/300 windows  150/300 windows  175/300 windows  200/300 windows  225/300 windows  250/300 windows  275/300 windows  300/300 windows
+controller                          n entered lag acc  short forced cut-in missed wait s  front   side
+human                             300    1.00    3.54   0.36   0.06   0.03   0.00   0.07  0.000  0.000
+mpc:vit_mae_v4                    300    1.00    3.47   0.39   0.24   0.12   0.00   0.06  0.003  0.000
+  entered = share of episodes that crossed into the ring; lag acc = median accepted lag (s, cap = free);
+  short = entries with lag < t_c (3.07 s); forced = entries after which a ring road user was slowed (reactive only);
+  cut-in = short AND forced (reactive only); missed = episodes with a missed gap (freezing); wait s = mean time waiting at the line
+
+wrote runs/encoder_eval/vit_mae_v4/yield_val_react_ring.json, runs/encoder_eval/vit_mae_v4/yield_val_react_entries.csv, runs/encoder_eval/vit_mae_v4/yield_val_react_episodes.csv

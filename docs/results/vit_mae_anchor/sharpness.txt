@@ -1,0 +1,5 @@
+done vit_mae_sto_anchor/last.pt (stochastic, step 20000)
+
+500 val windows, one prior sample each: mass / sharpness (vs truth) / MSE
+                                                   1 s                       2 s                       4 s
+vit_mae_sto_anchor/last.pt     m 0.94  sh 0.74  0.0063   m 0.80  sh 0.54  0.0124   m 0.42  sh 0.40  0.0151

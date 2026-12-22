@@ -1,0 +1,21 @@
+  vit_mae_sto_anchor: 25/300 windows  vit_mae_sto_anchor: 50/300 windows  vit_mae_sto_anchor: 75/300 windows  vit_mae_sto_anchor: 100/300 windows  vit_mae_sto_anchor: 125/300 windows  vit_mae_sto_anchor: 150/300 windows  vit_mae_sto_anchor: 175/300 windows  vit_mae_sto_anchor: 200/300 windows  vit_mae_sto_anchor: 225/300 windows  vit_mae_sto_anchor: 250/300 windows  vit_mae_sto_anchor: 275/300 windows  vit_mae_sto_anchor: 300/300 windows
+
+===== vit_mae_sto_anchor: gain = how far the model moves a road user / how far it really moves in the ego's frame, between plans (1 = right, 0 = glued to the ego)
+
+  at +1 s   median gain [IQR] (n road users x plans)
+  plan                          lead                   follower                 stationary                     moving
+  brake     0.65 [-0.06, 0.95] (n   77)   0.76 [ 0.63, 0.87] (n   35)   0.88 [ 0.83, 1.00] (n   30)   0.81 [ 0.52, 0.97] (n  319)
+  gentle    0.77 [ 0.51, 0.94] (n   22)   0.88 [ 0.58, 0.96] (n   10)   0.85 [ 0.81, 0.97] (n   10)   0.88 [ 0.75, 1.02] (n   82)
+  coast     0.37 [ 0.37, 0.37] (n    1)                          -                          -   0.53 [ 0.47, 0.90] (n   11)
+  go        0.92 [ 0.92, 0.92] (n    1)   0.86 [ 0.86, 0.86] (n    1)   0.70 [ 0.69, 0.71] (n    2)   0.95 [ 0.77, 1.28] (n   44)
+  median true shift (px): follower 2.3, lead 2.5, moving 2.6, stationary 2.9
+
+  at +2 s   median gain [IQR] (n road users x plans)
+  plan                          lead                   follower                 stationary                     moving
+  brake     0.43 [-0.11, 0.93] (n   77)   0.53 [ 0.47, 0.63] (n   36)   0.91 [ 0.88, 0.94] (n   18)   0.77 [ 0.39, 1.00] (n  249)
+  gentle    0.53 [ 0.02, 0.97] (n   79)   0.60 [ 0.52, 0.76] (n   36)   0.88 [ 0.84, 0.99] (n   21)   0.77 [ 0.50, 1.01] (n  266)
+  coast     0.63 [ 0.12, 0.96] (n   29)   0.78 [ 0.60, 0.92] (n   11)   1.15 [ 0.85, 1.25] (n    6)   0.95 [ 0.62, 1.14] (n  123)
+  go        0.35 [ 0.04, 0.76] (n   81)   0.63 [ 0.54, 0.81] (n   16)   0.84 [ 0.65, 0.91] (n   29)   0.76 [ 0.50, 0.98] (n  306)
+  median true shift (px): follower 4.8, lead 5.0, moving 4.8, stationary 5.7
+
+wrote /scratch/gk2839/yield/roundabout_wm/runs/vit_mae_sto_anchor/action_gain.csv
