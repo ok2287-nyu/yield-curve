@@ -383,7 +383,7 @@ A stochastic world model trained on recorded roundabout behavior can achieve rea
 Long-horizon fading in CNN is partly associated with the latent prior: posterior and oracle rollouts retain traffic that the standard prior loses. Prior-mean distillation improves four-second retention without harming two-second action gain, but its downstream advantage requires matched-caution evaluation. Together, these findings motivate using action response, object retention and planning trade-offs alongside traditional visual prediction accuracy.
 
 \section*{Reproducibility}
-Implementation, configuration files, training protocol, ablation notes and evaluation summaries are maintained at \href{https://github.com/ok2287-nyu/yield-curve}{the Yield Curve repository}. The companion \href{https://github.com/ok2287-nyu/yield-curve/blob/main/report/results_supplement.md}{results supplement} records detailed ablations and source provenance. The frozen anchor recipe is documented in \texttt{docs/training\_protocol.md}. MAE pretraining and stage results appear in \texttt{docs/vit\_mae\_results.md}, and the latest MAE anchor/v4 evaluation in \texttt{docs/vit\_mae\_v4\_results.md} (PR \#122). The MAE final evaluation used commit \texttt{e02a1fc}, seed 0 and step-20,000 \texttt{last.pt} for both models. Use the recipe files and evaluation scripts with a licensed copy of rounD. Derived per-window CSVs are retained separately rather than redistributed in the public repository. Different sampling protocols are stated in the corresponding sections.
+Implementation, configuration files, training protocol, ablation notes and evaluation summaries are maintained at \href{https://github.com/ok2287-nyu/yield-curve}{the Yield Curve repository}. The companion \href{https://github.com/ok2287-nyu/yield-curve/blob/submission/report/results_supplement.md}{results supplement} records detailed ablations and source provenance. The frozen anchor recipe is documented in \texttt{docs/training\_protocol.md}. MAE pretraining and stage results appear in \texttt{docs/vit\_mae\_results.md}, and the latest MAE anchor/v4 evaluation in \texttt{docs/vit\_mae\_v4\_results.md} (PR \#122). The MAE final evaluation used commit \texttt{e02a1fc}, seed 0 and step-20,000 \texttt{last.pt} for both models. Use the recipe files and evaluation scripts with a licensed copy of rounD. Derived per-window CSVs are retained separately rather than redistributed in the public repository. Different sampling protocols are stated in the corresponding sections.
 
 \section*{Contributions}
 Ojaswi Kaushik developed the CNN experiments and common prediction/planning pipeline, investigated counterfactual invariance, and conducted extended long-horizon latent-prior and controller analyses.
@@ -409,7 +409,7 @@ All three contributors participated in project discussions and interpretation of
 \appendix
 \section{Agent Log}\label{app:agentlog}
 \small
-This log covers the CNN and shared-pipeline work (Ojaswi Kaushik), the MAE-ViT branch (Gaurav Kumar) and the verification evidence the team relied on. Entries refer to jobs, pull requests (PR) and files in the repository.
+This log covers the CNN and shared-pipeline work (Ojaswi Kaushik), scratch-ViT and report consolidation (Vaibhav Chaudhari), and MAE-ViT (Gaurav Kumar), with the verification evidence the team relied on. Entries refer to jobs, pull requests (PR) and files in the repository.
 \subsection{Tooling and division of work (CNN and shared pipeline)}
 \textbf{Tooling.} Claude (Opus) in Claude Code sessions with a local clone of the repository and push access to feature branches, plus a project notes folder used as the agent's memory between sessions. The agent had no access to the HPC cluster or to rounD: the human submitted every job and pasted numeric logs back. Rendered frames and comparison sheets stayed on HPC (licence), so the agent worked from numeric outputs and the human judged the images.
 
@@ -438,7 +438,31 @@ This log covers the CNN and shared-pipeline work (Ojaswi Kaushik), the MAE-ViT b
 \item \emph{Paired statistics.} Crash windows are compared pairwise (exact McNemar), with the independence assumption stated.
 \end{itemize}
 
-% >>> Vaibhav Chaudhari: add your part here, same three subsections (scratch ViT, consolidation, report).
+\subsection{Tooling and division of work (scratch ViT and report)}
+\textbf{Tooling.} ChatGPT in the CV Project workspace (including its coding agent), a local Git checkout, the university HPC system and the shared training and evaluation scripts. The human submitted the training jobs on HPC and checked their results; the agent helped interpret the results, consolidate the scratch-ViT experiments and prepare the LaTeX report.
+
+\textbf{Agent.} Assisted with the scratch-ViT workflow, organized the deterministic, learned-prior, fixed-prior, open-loop and v4 experiments in a numbers-only results document, consolidated the three encoders' results, drafted the manuscript and supplement, and audited the draft against source code and experiment notes. The initial report and corrections were committed in \texttt{16868f4}; the scratch-ViT result record is in \texttt{44b0dd6}.
+
+\textbf{Human.} Ran training on HPC manually, checked the outputs, coordinated the collection of results from the other team members, specified the report's scope and title, and reviewed the submission workflow. When the agent's GitHub write attempt failed authentication, the human pushed the reviewed report to the separate submission branch; its remote commit was checked afterwards.
+
+\subsection{Where the agent failed (scratch ViT and report)}
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\parsep}{0pt}\setlength{\topsep}{2pt}
+\item \textbf{Incorrect action-gain formula.} The agent's first manuscript described gain as a longitudinal displacement ratio. Reading \texttt{scripts/action\_gain.py} showed that the implemented metric projects the full two-dimensional predicted displacement onto the geometric replay displacement and normalizes by the squared replay norm. The equation was rewritten to match the code; the evaluation numbers were not altered.
+\item \textbf{Reversed coordinate transform.} The initial invariance-loss equation warped the factual target into the counterfactual frame rather than following the implementation, which maps the counterfactual prediction back into the factual frame. Checking \texttt{roundabout\_wm/invariance.py} exposed the error. The equation and accompanying mask/normalization description were corrected.
+\item \textbf{Overclaim and inconsistent protocol.} The first narrative gave too strong an interpretation of the MAE pretraining comparison. The audit showed that checkpoint selection, learning rates and evaluation windows differed. The report now explicitly states that no controlled pretraining effect was established and separates validation from test results. The scratch-ViT test counts quoted in the README (30 to 6; second seed 31 to 4) were not supported by the detailed validation record available to the agent; they are marked unverified instead of being treated as replicated results.
+\item \textbf{Incomplete experimental evidence.} The half-weight v4 run (job 64822) ended in repeated node failures before a log or checkpoint could be verified; the replacement (66836) was not verified. This is an infrastructure failure and an incomplete experiment, not evidence that the recipe failed and not an agent-created code bug. It remains excluded from the numerical conclusions.
+\end{itemize}
+
+\subsection{Built or diagnosed by hand, and how the system was verified (scratch ViT)}
+\textbf{By hand.} The human submitted training jobs and checked their results on HPC. He collected the three branches' result summaries for the report and requested a second audit before submission. The training results were not rerun by the report-writing agent.
+
+\textbf{Verification evidence.}
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\parsep}{0pt}\setlength{\topsep}{2pt}
+\item \emph{Checkpoint provenance.} The deterministic ViT used the best checkpoint at 42k steps; the anchor used the 19k checkpoint and v4 the 20k checkpoint. The final document identifies them as selected best checkpoints, rather than treating them as the same rule as the CNN and MAE last-checkpoint evaluations.
+\item \emph{Matched comparisons.} The scratch-ViT results record checks window identifiers, recording/ego identities and the traffic subset against the CNN results. Progress uses 208 common finite cases; the action-gain comparison uses the intersection of eligible cases. This avoids interpreting differences from mismatched samples as encoder effects.
+\item \emph{Negative result.} The 10\% open-loop ViT lowered 2\,s MSE from .0124 to .0118 relative to the anchor but reduced sharpness from .67 to .38 and increased ordinary replay front collisions from 38 to 49. This contradicted an interpretation based on forecast error alone and was kept in the report rather than discarded.
+\item \emph{Report audit.} The agent checked the documented aggregate results and the implementation of the metrics, compiled the PDF and rendered its pages for layout inspection. This verifies the manuscript against the available evidence, not an independent recomputation of every metric from raw files. The report records the single-seed and split limitations and does not rank the encoders by small collision differences.
+\end{itemize}
 
 \subsection{Tooling and division of work (MAE-ViT)}
 \textbf{Tooling.} Claude Code, a command-line coding agent with shell and file access, working in a local clone of the repository. The agent had no access to the NYU HPC cluster: the human submitted every job from the Cloud Bursting portal and pasted logs back for the agent to read. About 10.9 of the 300 allotted A100-hours were used.
