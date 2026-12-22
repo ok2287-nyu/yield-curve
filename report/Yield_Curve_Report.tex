@@ -1,0 +1,404 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[letterpaper,top=.72in,bottom=.74in,left=.72in,right=.72in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,array}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{.25in}
+\raggedbottom
+\setlength{\textfloatsep}{10pt}
+\setlength{\intextsep}{8pt}
+\definecolor{anchorcolor}{HTML}{8392A5}
+\definecolor{vcolor}{HTML}{247583}
+\newcommand{\abbar}[1]{\textcolor{anchorcolor}{\rule{#1mm}{2.3mm}}}
+\newcommand{\vbar}[1]{\textcolor{vcolor}{\rule{#1mm}{2.3mm}}}
+\title{\vspace{-1em}\bfseries Yield Curve: Diagnosing Action Confounding\\ in Visual World Models for Driving}
+\author{Ojaswi Kaushik \qquad Vaibhav Chaudhari \qquad Gaurav Kumar\\
+\normalsize New York University, Courant Institute of Mathematical Sciences\\
+\normalsize Computer Vision, Fall 2026\\
+\normalsize \href{https://github.com/ok2287-nyu/yield-curve}{github.com/ok2287-nyu/yield-curve}}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}
+A driving world model must predict not only what will happen next, but what would happen if the ego vehicle chose a different action. Training on observed trajectories does not guarantee this distinction: ego actions and surrounding traffic behavior are correlated. We study this problem in roundabout scenarios from the rounD dataset using a recurrent stochastic occupancy predictor with three visual encoders: a convolutional network (CNN), a vision transformer (ViT), and a masked-autoencoder-pretrained ViT (MAE-ViT). Our action-response diagnostic reveals that a conventional stochastic predictor underestimates the relative displacement of a lead vehicle when the ego accelerates. We introduce masked counterfactual invariance, which preserves the world-frame occupancy of nonreactive traffic under changes to ego action. On validation, the lead-car acceleration gain at two seconds increases from 0.34 to approximately 0.69 for CNN, 0.37 to 0.76 for ViT, and 0.35 to 0.75 for MAE-ViT. Front-collision counts in the 300-window reactive validation evaluations decrease from 43 to 10, 39 to 11, and 39 to 10, respectively. These improvements accompany higher pixel error and do not resolve excessive roundabout cut-ins. We also diagnose a separate long-horizon failure: a learned latent prior increasingly loses traffic that its posterior can reconstruct. Targeted prior-mean distillation improves four-second CNN occupancy commitment and reduces collisions in a four-second planner, although matched-caution comparisons temper the latter result. Our findings motivate planning-oriented diagnostics alongside conventional video prediction metrics.
+\end{abstract}
+\section{Introduction}
+Consider an ego vehicle following another vehicle as both approach a roundabout. If the ego accelerates while the lead vehicle maintains its speed, the gap should decrease. An action-conditioned world model should represent this geometric consequence even if accelerating in the recorded dataset normally occurs when traffic ahead is moving away. However, a predictor trained to reproduce observed frames may exploit the statistical association instead of learning the correct response to a changed action. It predicts the lead vehicle moving away as the ego accelerates, making the two vehicles appear to move together. We refer to this failure as the \emph{leash effect}.
+
+This failure matters when the predictions are used by a planner. A model that underestimates how quickly the ego closes a gap can make an acceleration action appear less risky than it is. Moreover, low mean squared error (MSE) on recorded futures does not imply a valid response to an alternative action. Our objective is to identify this discrepancy and evaluate changes that make the model more useful for planning.
+
+We use trajectories from overhead drone recordings in the rounD dataset \cite{round}. We represent each scene as an ego-centered bird's-eye-view raster rather than predicting camera RGB pixels. This isolates the interaction and motion-prediction problem from perception errors and allows direct geometric evaluation. Roundabouts are useful because the ego must estimate the motion of multiple vehicles, determine when to enter, and balance progress against the risk of collision.
+
+We investigate three questions: (1) Does a stochastic visual model capture the action response required for planning? (2) Can a counterfactual invariance objective improve that response across different encoders, and what trade-offs arise? (3) Why does traffic disappear at longer prediction horizons, and can changing the prior mitigate this problem?
+
+Our contributions are an action-gain diagnostic and masked counterfactual invariance objective evaluated with CNN, ViT and MAE-ViT; an experimental analysis connecting visual prediction, intervention response, simulated driving and entry behavior; and a CNN latent-prior diagnostic separating representational capacity from long-horizon prior prediction.
+
+\section{Related Work}
+\textbf{Stochastic video prediction and planning.}
+Denton and Fergus \cite{svg} introduce learned stochastic priors for video prediction, using posterior samples during training and prior samples at inference. Stochastic models can represent multiple possible futures rather than averaging them into a deterministic prediction. Henaff et al.\ \cite{ppuu} combine a probabilistic visual predictor with planning in a driving environment. We follow this general approach, focusing on whether learned visual dynamics respond correctly to changes in ego action and retain traffic over time.
+
+\textbf{Confounding in behavior data.}
+De Haan et al.\ \cite{confusion} describe causal confusion in imitation learning: a learner may exploit features correlated with actions without capturing the relevant causal relationship. Here the confounding occurs in prediction rather than directly in an imitation policy. Recorded ego action contains information about future behavior of other drivers. Intervening on the action at inference can therefore produce an unrealistic change in the predicted world. Our constraint is a restricted physical inductive bias, not identification of the complete causal model of traffic.
+
+\textbf{Visual representations.}
+CNNs introduce spatial locality and weight sharing. ViT \cite{vit} operates on image patch tokens using self-attention. MAE \cite{mae} pretrains an encoder by reconstructing masked image patches. We investigate whether the leash effect depends on these visual representations while retaining a common recurrent prediction and planning pipeline. MAE-ViT is pretrained on the project's raster input rather than natural images.
+
+\section{Data and Problem Formulation}
+\subsection{Data representation}
+We use the Neuweiler roundabout recordings from rounD. Recordings 02--17 are used for training, 18--20 for validation, and 21--23 for held-out testing. Splitting by recording rather than by randomly sampled window reduces overlap between temporally adjacent sequences across splits. Data is downsampled from 25 Hz to 5 Hz, yielding a time step of 0.2 s. Each window contains ten context frames (2 s) and twenty prediction steps (4 s).
+
+Each frame is a $64\times64$ raster at 0.75 m per pixel, covering $48\times48$ m. The ego orientation is consistent and its position is near the lower portion of the frame, leaving roughly 32 m ahead and 16 m behind. Three channels encode road context, other road users and the ego vehicle. The raster comes from tracked trajectories and known road geometry, not raw camera frames. We predict only other-agent occupancy; ego poses are integrated from candidate actions. The road and ego raster channels are not predicted by the decoder. Ego motion is specified by longitudinal acceleration and curvature, clipped to the implementation's admissible ranges.
+
+\subsection{Prediction versus intervention}
+Given context $x_{1:C}$ and other-agent occupancy $y_t$, the model learns
+\[
+p_\theta(y_{C+1:C+H}\mid x_{1:C},a_{C:C+H-1}),
+\]
+with $C=10$, $H=20$. The training actions are observed driving actions; at inference a planner supplies alternative actions. An observational conditional distribution $p(y\mid x,a)$ need not equal $p(y\mid x,\mathrm{do}(a))$. rounD does not provide a counterfactual trajectory for the same context under an arbitrary ego action. We therefore constrain only the portion of occupancy for which an invariance assumption is plausible.
+
+\section{World Model}
+\subsection{Shared architecture}
+The encoder maps each frame into a spatial feature map of $256\times8\times8$. A convolutional gated recurrent unit (ConvGRU) summarizes context and propagates a hidden state. The stochastic model adds a spatial latent $z_t\in\mathbb R^{8\times8\times8}$ (512 scalar variables). The prior depends on the recurrent state; the transition also receives normalized ego speed $v_t$. The training posterior additionally receives the encoded next observation:
+\begin{align}
+e_t &= E_\theta(x_t),\\
+p_\theta(z_t\mid h_t)&=\mathcal N(\mu_p(h_t),\sigma_p^2(h_t)),\\
+q_\phi(z_t\mid h_t,e_{t+1})&=\mathcal N(\mu_q,\sigma_q^2),\\
+h_{t+1}&=F_\theta(h_t,a_t,v_t,z_t),\\
+\hat y_{t+1}&=D_\theta(h_{t+1}).
+\end{align}
+These equations omit implementation-specific projections but describe the roles of the components. At inference the model samples the prior, since the future observation is unavailable. Decoder outputs are not re-encoded at each imagination step by default; the recurrent state carries visual information forward.
+
+\begin{figure}[t]
+\centering\small
+\setlength{\fboxsep}{5pt}
+\begin{tabular}{c}
+\fbox{\parbox{.84\columnwidth}{\centering Context rasters: road / traffic / ego\\$10\times3\times64\times64$}}\\
+$\downarrow$\\
+\fbox{\parbox{.84\columnwidth}{\centering CNN, ViT or MAE-ViT encoder\\$256\times8\times8$ features}}\\
+$\downarrow$\\
+\fbox{\parbox{.84\columnwidth}{\centering ConvGRU + candidate ego action\\Gaussian latent: posterior (train), prior (plan)}}\\
+$\downarrow$\\
+\fbox{\parbox{.84\columnwidth}{\centering Decoder: predicted traffic occupancy\\Ego pose from kinematics; recurrent rollout}}\\
+$\downarrow$\\
+\fbox{\parbox{.84\columnwidth}{\centering MPC: score actions, execute one step, replan}}
+\end{tabular}
+\caption{Shared model and planning interface. The encoders produce compatible spatial features; the recurrent model and decoder perform the same occupancy prediction task.}
+\end{figure}
+
+\subsection{Encoder variants}
+The CNN uses strided convolutional layers with 64, 128 and 256 output channels. The ViT divides the input into $8\times8$ patches (64 tokens), using width 256, six transformer blocks, eight attention heads and an MLP expansion factor of two. The final tokens are reshaped to match the CNN spatial layout, allowing the encoder to be replaced without changing the downstream recurrent state.
+
+For MAE-ViT, we pretrain the ViT with a masked reconstruction objective. We mask 75\% of patches, leaving 16 visible tokens, then reconstruct masked patches using a two-block decoder of width 128. Pretraining uses 100,000 steps, batch size 256, learning rate $5\times10^{-4}$, weight decay 0.05, and 500 warm-up steps. The encoder is transferred to the downstream world model and fine-tuned with an encoder learning-rate multiplier of 0.1. Scratch and MAE-ViT were not trained with a matched multi-seed protocol and encoder learning rate; consequently, their differences cannot be attributed solely to pretraining.
+
+\subsection{Two-stage training}
+We first train a deterministic model using MSE for 50,000 steps. This establishes an encoder, recurrent dynamics and decoder before introducing stochastic prediction. We then train for 20,000 steps using prior and posterior heads with a 2,000-step KL warm-up. The base objective is
+\begin{align}
+\mathcal L_{\rm base}={}&\mathcal L_{\rm recon}+
+\frac{\beta}{H}\sum_t D_{\rm KL}(q_\phi(z_t)\Vert p_\theta(z_t))\nonumber\\
+&+\frac{\gamma}{H}\sum_t D_{\rm KL}(p_\theta(z_t)\Vert\mathcal N(0,I)).
+\end{align}
+Reconstruction comprises the context warm-up and rollout MSE terms with equal weighting, $\beta=10^{-4}$ and $\gamma=10^{-6}$ in the frozen anchor recipe. The KL is summed over spatial latent variables and averaged over rollout steps and batch. The latent projection is initialized at 0.01 times its default scale. The anchor also substitutes a detached prior sample for the posterior with probability 0.5, and uses spatial dropout of 0.1 with the mask fixed across a sequence.
+
+Early CNN training experiments exhibited KL collapse (approximately .01), indicating an effectively unused latent. KL warm-up and small nonzero latent-projection initialization yielded a more active latent (KL around 6.3--6.5); the prior anchor constrained otherwise capped log-variances. The anchor achieved the best ELBO of the recipe ablations (0.00246). We call the stabilized recipe \emph{anchor}. The invariance variants modify this recipe, rather than introduce independent architectures.
+
+\section{Diagnosing Action Confounding}
+\subsection{Action gain}
+We measure whether the model updates relative vehicle position correctly when ego action changes. Given identical context, we imagine alternative actions while controlling other randomness. We compare the predicted displacement of a target in ego coordinates with the displacement expected from ego motion alone:
+\[
+g(T)=\frac{\Delta\hat{\mathbf r}(T)\cdot\Delta\mathbf r_{\rm replay}(T)}{\|\Delta\mathbf r_{\rm replay}(T)\|_2^2}.
+\]
+Here the two-dimensional displacement vectors compare each candidate plan to the logged plan, using the predicted green centroid and the replayed vehicle center in ego pixels, respectively. The metric excludes small shifts, faded or clipped targets; reported gains are medians over eligible cases. Gain of one is consistent with the geometry of a nonreactive target; gain near zero means the target appears to move with the ego. Deviations can also occur for legitimately reactive traffic. We evaluate eligible lead and stationary cases rather than assume all traffic is static.
+
+We observe particularly low anchor gain during acceleration. An analysis of 51,739 training lead-brake pairs also found gain of about .71, supporting the presence of correlations in observed behavior. This association does not estimate a causal effect of the ego action.
+
+\subsection{Counterfactual invariance}
+We exploit a limited physical assumption: on short horizons, other road users that are not affected by the proposed action should maintain their world-frame occupancy. A change in ego position should change their coordinates in the ego raster rather than translate them in the world.
+
+First, a posterior latent is inferred from the factual trajectory. We detach the latent, intervene on the ego action, and roll out the changed action with the same latent. Then we warp the counterfactual prediction back into the factual ego frame and compare it with recorded occupancy. Eligible agents are same-path leads, parked agents and receding agents away from the ego path; followers, crossing and merging agents are excluded. We dilate their footprints, exclude regions near reactive agents and restrict to the common field of view. Counterfactual accelerations are constants or a different logged acceleration profile; curvature follows the original route by distance.
+\begin{align}
+\tilde y_t &= W(\hat y_t^{\rm cf};P_t^{\rm cf},P_t^{\rm fact}),\\
+\mathcal L_{\rm inv}&=
+\frac{\sum_{b,t,i} M_{bti}( \tilde y_{bti}-y_{bti})^2}
+{\max(1,\sum_{b,t,i} M_{bti})}.
+\end{align}
+Here $b,t,i$ index the batch, rollout time and pixel, $W$ transforms coordinates, $P_t$ is the ego pose, and $M$ is the eligible-region mask. The loss is normalized by total valid masked area. The final recipe \emph{v4} adds $\lambda\mathcal L_{\rm inv}$ to the anchor objective with $\lambda=.1$ and a two-second counterfactual horizon.
+
+\begin{figure}[t]
+\centering\small
+\setlength{\unitlength}{1pt}
+\begin{tabular}{@{}c c c@{}}
+\textbf{Factual}&&\textbf{Counterfactual}\\
+\fbox{\begin{picture}(75,52)
+\put(26,38){\color{vcolor}\rule{23pt}{9pt}}
+\put(26,6){\color{anchorcolor}\rule{23pt}{9pt}}
+\put(37,17){\vector(0,1){16}}
+\end{picture}}
+&$\longrightarrow$&
+\fbox{\begin{picture}(75,52)
+\put(26,38){\color{vcolor}\rule{23pt}{9pt}}
+\put(26,21){\color{anchorcolor}\rule{23pt}{9pt}}
+\put(38,7){\vector(0,1){12}}
+\end{picture}}\\
+\multicolumn{3}{c}{\textcolor{vcolor}{Lead vehicle}\qquad\textcolor{anchorcolor}{Ego vehicle}}\\
+\multicolumn{3}{c}{Same lead position; ego travels farther.}
+\end{tabular}
+\caption{Conceptual illustration in world coordinates. A different ego action changes the gap, not the position of a nonreactive lead vehicle. Raster supervision warps the counterfactual prediction to the factual ego frame.}
+\end{figure}
+
+\subsection{Ablation development}
+Early versions of invariance exposed multiple ways to satisfy occupancy supervision without improving driving. The first version could erase cars; later versions could fade or smear them. In particular, v3 reduced progress through excessively conservative braking. We used both action gain and closed-loop behavior to select v4 rather than choosing the variant with the smallest collision count alone. Increasing the invariance weight to .3 or extending supervision to four seconds did not give a clear improvement. Longer interventions also weaken the nonreaction assumption. The lead-go gain across successive v1, v2, v3 and v4 variants is .38, .52, .13 and .69; v3 selected braking in 50\% of cases. A gate-free transition achieved gain .79--.80 and joint diffusion .85--.87, but their front-collision counts (9/11 and 8/7) did not clearly improve on v4 given rerun variation. Additional ablations are provided in the repository results supplement.
+
+\section{Experimental Protocol}
+\subsection{Open-loop metrics}
+We measure pixel MSE against recorded targets, mass ($\sum \hat y/\sum y$), and relative sharpness, the ratio of mass-weighted intensities $(\sum \hat y^2/\sum \hat y)/(\sum y^2/\sum y)$. Mass near one does not guarantee correct placement; a model can invent cars and lose others. Sharpness does not guarantee that the concentrated prediction is correct. Standard comparison uses 500 validation windows at one, two and four seconds. We also measure action gain for eligible targets and evaluate which stopped vehicles are predicted to begin moving over 3,000 validation windows.
+
+\subsection{Closed-loop planning}
+We use model predictive control (MPC) to select among six discrete actions: braking ($-3$ and $-1.5$ m/s$^2$), coasting, gentle acceleration (.75 m/s$^2$), acceleration (1.5 m/s$^2$), and hold. The standard planner evaluates two-second model rollouts using four prior samples and four dropout masks. The documented CNN planner weights collision, proximity, epistemic risk and progress by 10, 1, .5 and .5 respectively. We execute the first 0.2 s of the chosen plan, then replan at 5 Hz for up to 30 steps.
+
+We use two traffic environments. In \emph{replay}, other vehicles follow recorded trajectories. In \emph{reactive}, a simplified IDM-style follower model responds to the ego. Reactive evaluation reduces artifacts of traffic never responding, but does not provide realistic counterfactual ground truth for arbitrary interactions.
+
+The primary validation set comprises 300 windows, 235 with traffic; the CNN held-out set comprises 300 windows, 219 with traffic. Front collisions are counted at episode level; rear and side impacts are tracked separately. Progress is reported because always stopping can avoid front impacts. Unless indicated, the anchor/v4 pairs use one trained checkpoint per recipe and the same evaluation settings within a backbone. CNN and scratch ViT validation window identities were checked; MAE was not rerun on a jointly verified window list. Checkpoint selection and action-gain eligibility also differ, so we treat the result as replication of a trend rather than a leaderboard.
+
+\section{Results: Action Confounding}
+\subsection{Open-loop prediction quality}
+\begin{table*}[t]
+\centering\small
+\caption{Validation occupancy prediction. MSE is in units of $10^{-3}$; triples are 1/2/4 s. Missing metrics are marked --. MAE deterministic training metrics use a separate validation evaluation, not the matched 500-window sharpness protocol.}
+\label{tab:open}
+\begin{tabular}{llccc}
+\toprule
+Encoder & Recipe & MSE $\downarrow$ & Mass & Sharpness $\uparrow$\\
+\midrule
+CNN & Deterministic & 5.1 / 8.3 / 10.7 & 1.02 / 1.02 / 1.04 & .73 / .57 / .37\\
+CNN & Anchor & 5.8 / 11.4 / 15.2 & .92 / .79 / .55 & .81 / .74 / .69\\
+CNN & v4 & 6.7 / 12.5 / 15.6 & .88 / .74 / .50 & .85 / .81 / .76\\
+\midrule
+ViT & Deterministic & 6.1 / 10.9 / 14.3 & -- / 1.03 / -- & -- / .45 / --\\
+ViT & Anchor & 6.1 / 12.4 / 15.7 & -- / .75 / -- & -- / .67 / --\\
+ViT & Fixed prior & 7.0 / 13.8 / 16.6 & -- / .74 / -- & -- / .77 / --\\
+ViT & Open-loop 10\% & 6.7 / 11.8 / 14.1 & -- / 1.04 / -- & -- / .38 / --\\
+ViT & v4 & 7.4 / 13.9 / 15.7 & -- / .67 / -- & -- / .73 / --\\
+\midrule
+MAE-ViT & Deterministic & 6.01 / 10.87 / 13.85 & 1.00 / .93 / .81 & -- / -- / --\\
+MAE-ViT & Anchor & 6.3 / 12.4 / 15.1 & .94 / .80 / .42 & .74 / .54 / .40\\
+MAE-ViT & v4 & 7.3 / 14.0 / 15.9 & .89 / .70 / .37 & .85 / .77 / .66\\
+\bottomrule
+\end{tabular}
+\end{table*}
+Table~\ref{tab:open} compares deterministic, anchor and v4 predictors. The deterministic CNN has the lowest four-second MSE but tends to produce diffuse occupancy. Stochastic prediction increases concentration while losing mass over the horizon. Adding invariance further increases sharpness, with a moderate increase in MSE and additional mass loss. For CNN, four-second sharpness increases from .69 to .76 while MSE changes from .0152 to .0156. For MAE-ViT, sharpness increases from .40 to .66 and MSE changes from .0151 to .0159.
+
+These results explain why pixel MSE alone is insufficient. A diffuse prediction can score well by averaging plausible futures; a missing car can also yield low error because the raster is sparse. Neither outcome is desirable for a planner. Against kinematic baselines on 3,000 validation windows, the deterministic CNN's four-second MSE relative to an empty predictor was .72 vs .96 for blurred constant-turn-rate/velocity (CTRV), 1.43 for CTRV, and 1.47 for constant velocity. MAE-ViT's best deterministic checkpoint scored .92 on that protocol. At four seconds, 43\% of target traffic area comes from agents not visible in warm-up; the kinematic baselines cannot forecast these arrivals.
+
+\subsection{Action gain across encoders}
+\begin{table}[t]
+\centering\small
+\caption{Two-second validation lead-vehicle gain. Values nearer 1 are consistent with a nonreactive geometric response. CNN go gain varied slightly across documented runs.}
+\label{tab:gain}
+\begin{tabular}{lcc}
+\toprule
+Encoder & Brake: anchor $\to$ v4 & Go: anchor $\to$ v4\\
+\midrule
+CNN & .61 $\to$ .92 & .34 $\to$ .65--.69\\
+ViT & .51 $\to$ .96 & .37 $\to$ .76\\
+MAE-ViT & .43 $\to$ .92 & .35 $\to$ .75\\
+\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:gain} shows the main diagnostic result: for all encoders, v4 increases gain under both braking and acceleration. The largest issue in the anchor is the acceleration response: approximately two-thirds of the expected relative displacement is missing. This decreases substantially with invariance. Stationary-target braking gain was already high (CNN .95 to .96; ViT .915 to .940). The objective particularly helps the difficult moving-lead case.
+
+The scratch ViT open-loop variant exhibits gain of only .03 during braking and .11 during acceleration despite relatively good MSE. Increased reliance on open-loop training is therefore not sufficient to learn the required geometry. In the paired ViT analysis there were 69 common eligible braking cases and 72 acceleration cases. MAE lead-brake gain IQR narrows from [-.11,.93] to [.84,1.05]. Follower gain need not be one because a follower may actually react.
+
+\subsection{Closed-loop results}
+\begin{table}[t]
+\centering\small
+\caption{Validation front-collision counts, 300 windows per recipe (235 with traffic). CNN and ViT counts use the traffic subset; MAE counts over all 300 agree with the traffic counts. Each cell is anchor $\to$ v4.}
+\label{tab:closed}
+\begin{tabular}{lcc}
+\toprule
+Encoder & Replay & Reactive\\
+\midrule
+CNN & 44 $\to$ 8 & 43 $\to$ 10\\
+ViT & 38 $\to$ 8 & 39 $\to$ 11\\
+MAE-ViT & 37 $\to$ 10 & 39 $\to$ 10\\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure}[t]
+\centering\small
+\begin{tabular}{@{}l l l@{}}
+&\textbf{Anchor}&\textbf{v4}\\
+\midrule
+CNN & \abbar{21.5}\ 43 & \vbar{5}\ 10\\
+ViT & \abbar{19.5}\ 39 & \vbar{5.5}\ 11\\
+MAE-ViT & \abbar{19.5}\ 39 & \vbar{5}\ 10\\
+\end{tabular}
+\caption{Reactive validation front-collision counts. Bar lengths use a shared scale (0.5 mm per collision). Each pair is a separate within-encoder comparison.}
+\end{figure}
+Front-collision counts decrease by 73--82\% in replay and 72--77\% in reactive evaluation across the three encoders (Table~\ref{tab:closed}). For CNN, front-or-side collisions decrease from 49 to 13 in replay and 49 to 14 in reactive evaluation. For ViT, the corresponding results are 43 to 13 and 44 to 16. We do not sum individual collision categories because they may overlap within an episode.
+
+Progress is somewhat reduced but does not collapse. On 208 common windows with finite progress, normalized progress medians in replay change from 1.046 to 1.021 for CNN and 1.050 to 1.003 for ViT. In reactive evaluation they change from 1.044 to 1.021 and 1.049 to 1.007. MAE-ViT reports median progress of 1.03 to 1.00 in replay and 1.04 to 1.01 in reactive evaluation. Thus the collision reduction does not require the ego to stop everywhere, although it may partly reflect more conservative action selection.
+
+In the scratch ViT open-loop 10\% run, ordinary replay gives 49 front and 52 front-or-side collisions (vs anchor 38 and 43), at progress 1.071. This is a direct case of better factual forecasting accompanying worse planning. In CNN, median plan-risk rank correlation with replay increases from .30 to .90 (warp 1.00); contested picks that crash fall from 9.6\% to zero, among 114 windows.
+
+The intervention does not consistently reduce rear impacts. CNN reactive rear collisions increase from 7 to 10 while ViT decreases from 7 to 6; in replay ViT rear collisions increase from 8 to 14. MAE-ViT rear-impact rates also increase slightly.
+
+For MAE-ViT, paired window-level results give 29 anchor-only versus 2 v4-only front collisions in replay and 32 versus 3 in reactive evaluation. Exact McNemar tests yield approximately $4.6\times10^{-7}$ and $4.2\times10^{-7}$. These nominal values assume independent paired observations, which may not hold for overlapping windows or shared recording conditions. They are supporting descriptive evidence, not independent replication across seeds or locations.
+
+\subsection{Held-out CNN and baselines}
+\begin{table}[t]
+\centering\small
+\caption{CNN test front collisions on 219 traffic windows (300 total). Warp and guard/fallback variants add geometric or decision rules; these are not pure learned-model comparisons.}
+\label{tab:test}
+\begin{tabular}{lrr}
+\toprule
+Method & Replay & Reactive\\
+\midrule
+Anchor MPC & 31 & 31\\
+v4 MPC & 8 & 9\\
+Untrained geometric warp & 3 & 4\\
+v4 + fallback & 1 & 2\\
+v4 + risk fallback & 1 & 1\\
+v4 + guard & 3 & 5\\
+Anchor + guard & 3 & 5\\
+Anchor + fallback & 18 & 19\\
+\bottomrule
+\end{tabular}
+\end{table}
+CNN improves on held-out recordings (Table~\ref{tab:test}). This does not imply that learned prediction is the strongest collision-avoidance method. An untrained geometric warp and explicit safeguards achieve lower front-collision counts. A guard gives identical counts with anchor and v4, demonstrating that an external conservative rule can dominate model differences. The v4 fallback reduces normalized progress from approximately .98 to .94, and the guard reduces it to .86. These controls help separate predictive improvements from controller conservatism.
+
+The repository README additionally reports scratch ViT test collision counts 30 to 6 and a second seed 31 to 4, under its front/side heading. The detailed scratch ViT record available for this report documents validation only, without the test protocol, collision definition or seed provenance. We therefore list the README results as reported but not verified against underlying outputs, and do not pool them with the CNN test table.
+
+A learned policy was investigated as an alternative to MPC. Its front-collision counts also fell after v4 (replay 23 to 7, reactive 21 to 6). Removing uncertainty from the policy produced counts of 5 and 5 in a corresponding evaluation, so uncertainty use alone is not established as beneficial.
+
+\subsection{Roundabout entry and motion initiation}
+A remaining failure is entering the roundabout with too small a gap. Human cut-in rate is near .03, while CNN and MAE systems produce approximately .12--.13. For MAE, cut-in rate remains .12 after v4. Increasing the CNN yield-cost weight does not reliably solve the problem. At yield weights 0, 2 and 5, CNN cut-in rates are .12, .14 and .12 while mean wait rises from .06 to .41 s. The empirical critical gap is 3.07 s (Raff method); MAE human/anchor/v4 accepted gaps are 3.54/3.48/3.47 s. The decrease in front collisions should not be interpreted as human-like yielding.
+
+We also measure whether the latent distribution captures which stopped vehicles begin moving. In CNN evaluation, 795 stopped cases are identified among 3,000 validation windows. AUROC of the fraction of samples predicting initiation is .84 for anchor and .78 for v4. Prior standard deviation alone gives weaker discrimination (.58 and .55). For MAE-ViT the sample-share AUROC is .63 and .65. The latent can encode some uncertainty about motion initiation, but prior variance is not a reliable standalone proxy for that decision. In CNN, all eight prior samples agree for 76\% of anchor and 73\% of v4 stopped cases; MAE falsely imagines motion for true stayers in 78\% and 72\% of samples. On 1,000 validation windows, v4's epistemic cost predicts a front/side crash 1.2--2 s ahead with AUROC .93 and 2.2--3 s ahead with .81; its per-plan Spearman correlation with risk is .96. Risk-triggered fallback matching uncertainty fallback suggests the penalty largely acts as additional risk weight.
+
+\subsection{MAE and encoder comparison}
+MAE pretraining loss decreases from .576 to .0506. Final road-user patch loss is .262 compared with .019 for empty patches, approximately 14 times higher. Although pretraining converges, reconstructing traffic is much harder than reconstructing background. The downstream deterministic MAE-ViT has MSE near .0060, .0109 and .0139 at one, two and four seconds. Stage-2 anchor training at 20k gives four-second prior/posterior MSE .01513/.00228, KL 8.6 nats, and prior mass .385. The earlier 50k run without the prior anchor had standard deviation capped at 20.086 and was superseded.
+
+We do not establish a pretraining benefit. Both transformer variants respond positively to invariance, and MAE-ViT loses considerable occupancy over four seconds. In the separate ladder diagnostic, MAE-ViT retains .39 at four seconds versus .69 for CNN anchor; the posterior keeps 1.01 for MAE. This is not the same as raster mass or exact same-time footprint retention. Because MAE uses validation only, a different encoder learning rate and one training seed, we cannot isolate effects of pretraining from optimization and protocol differences. The main finding is transfer of the intervention across encoders, not superiority of a backbone.
+
+\section{Results: Long-Horizon Fading}
+\subsection{Separating model capacity from prior prediction}
+The v4 objective addresses action response but does not resolve long-horizon disappearance. The model may respond geometrically to acceleration at two seconds and still lose a vehicle by four seconds. We distinguish averaging plausible trajectories into a diffuse prediction from failing to represent an existing vehicle at all.
+
+In a CNN diagnostic, we track 412 target-car instances across 500 validation windows. We use exact footprint retention and a commitment score based on occupancy in the best nearby car-sized box. The posterior rollout retains nearly all target cars, while the learned prior increasingly fails to do so. This indicates that the decoder and recurrence can represent vehicles given suitable latent information; the prior is a separate bottleneck.
+
+To test whether suitable latents lie near the prior, we parameterize
+\[
+z_t=\mu_p(h_t)+\sigma_p(h_t)\odot u_t
+\]
+and optimize $u_t$ against the recorded future. This oracle uses information unavailable at inference and is only a diagnostic. A normalized latent displacement with magnitude about .29 yields retention .87 and commitment .64 at four seconds (posterior commitment .67). The state and removal probes also support a prior bottleneck. This motivates improving the prior rather than replacing the encoder or decoder immediately.
+
+\subsection{Prior-mean distillation}
+A pixel-MSE-only prior mean adjustment (E1$\mu$A) improved occupancy in some parked-vehicle cases but increased missing-car frequency from .11 to .19. This motivated a direct latent regression objective.
+
+For E1$\mu$B, we train on approximately 4,000 windows with the oracle normalized latent as target, freezing the other model components and adjusting only the prior mean component. Training uses teacher-forced oracle states. Conceptually, the mean correction is regressed toward the oracle latent target without permitting the decoder to adapt and conceal errors by changing its interpretation of the latent. The fitted correction explains $R^2=.27$ of the target variance.
+
+\begin{table}[t]
+\centering\small
+\caption{CNN four-second prior diagnostic, validation. E1$\mu$B distills an oracle correction into the prior mean. The oracle is not available to the planner. These values use a separate diagnostic protocol.}
+\label{tab:prior}
+\begin{tabular}{lrr}
+\toprule
+Metric & v4 & E1$\mu$B\\
+\midrule
+Mean commitment & .53 & .60\\
+Sample commitment & .51 & .62\\
+Exact footprint (mean) & .34 & .42\\
+Exact footprint (best of 8) & .56 & .69\\
+Missing fraction $\downarrow$ & .11 & .06\\
+Mass & .54 & .80\\
+Sharpness & .77 & .84\\
+Lead-go gain (2 s) & .68 & .68\\
+\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:prior} shows improvements in retention and concentration. Sample commitment increases from .51 to .62; best-of-eight samples retain .69 rather than .56 of exact footprint occupancy. Missing fraction is nearly halved and mass increases from .54 to .80. The two-second action gain remains unchanged, suggesting that the v4 action response is maintained. Mass and sharpness are from this targeted diagnostic and should not replace Table~\ref{tab:open}'s standard metrics.
+
+\subsection{Longer-horizon planning}
+\begin{table}[t]
+\centering\small
+\caption{CNN validation collision counts in the planner-horizon experiment, seed 0, 300 windows. Horizon is the planner prediction length, not the episode length. Separate run from Table~\ref{tab:closed}.}
+\label{tab:horizon}
+\begin{tabular}{lrrrr}
+\toprule
+&\multicolumn{2}{c}{Replay}&\multicolumn{2}{c}{Reactive}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Horizon & v4 & E1$\mu$B & v4 & E1$\mu$B\\
+\midrule
+2 s & 7 & 5 & 7 & 7\\
+3 s & 10 & 8 & 13 & 7\\
+4 s & 15 & 5 & 17 & 6\\
+\bottomrule
+\end{tabular}
+\end{table}
+A longer-horizon planner can benefit from additional prediction time only if relevant traffic is retained. At four seconds, reactive collision counts decrease from 17 to 6 and replay counts from 15 to 5 (Table~\ref{tab:horizon}); at two seconds reactive counts remain at 7. Across three planner seeds on the same 300 scenarios, four-second totals are 44 to 15 reactive and 41 to 16 replay. These are repeated evaluations of the same scenarios, not 900 independent scenarios or three independently trained models.
+
+\begin{table}[t]
+\centering\small
+\caption{Four-second CNN reactive risk-weight sweep. Same nominal risk weight does not imply equal planner conservatism.}
+\label{tab:risk}
+\begin{tabular}{lrr}
+\toprule
+Risk multiplier & v4 & E1$\mu$B\\
+\midrule
+.50$\times$ & 26 & 9\\
+1.00$\times$ & 17 & 6\\
+1.44$\times$ & 9 & 3\\
+2.00$\times$ & 6 & 5\\
+3.00$\times$ & 4 & 2\\
+\bottomrule
+\end{tabular}
+\end{table}
+To test whether the improvement reflects better prediction or greater caution, we jointly scale the collision, proximity and epistemic risk terms. E1$\mu$B retains more occupancy, so the same nominal weight can produce a larger effective penalty. A larger weight on v4 also lowers collisions. At matched median progress (1.00) and lag (.20 s), v4 at 1.44 times risk has 9 crashes versus 6 for E1$\mu$B at nominal weight; the difference is comparable to rerun variation of approximately two. The same windows were used to choose operating points. Thus the evidence for better visual retention is stronger than evidence for an independently improved driving trade-off. A more complete collision--progress curve across seeds and recordings is needed.
+
+\subsection{Other explored directions}
+Not all prior modifications helped. The first mean-prediction variant (M1) had no measurable gain. M2 improved supervised $R^2$ to .52 yet produced poor recurrent rollouts; teacher-forced regression quality did not translate to autoregression. A DAgger-style correction \cite{dagger} did not recover performance. A latent feature-prediction (JEPA-style) experiment reduced fraction of variance unexplained from .64 to .56 without improving car retention. Prior variance calibration (three variants) improved paired energy scores by .08--.10 but did not improve driving; at four samples S1 and E1$\mu$B have 5 and 6 reactive front collisions, at eight samples 6 and 5. Paired four-second crash sets have 12 v4-only versus 1 E1$\mu$B-only reactive crash (five shared); the nominal exact McNemar $p=.0034$ assumes independent windows. Shadow rescoring changes plans more often in crash cases than controls, but controls are not matched for difficulty.
+
+We explored fixed-spread variants, global latent structures and diffusion priors. In a separate CNN four-second retention analysis, anchor kept .69 of cars, fixed-spread .71, global latent .78, and open-loop .78. However, the open-loop recipe was less sharp (.51 versus .77 for anchor) and invented more traffic (.36 versus .12). The deterministic model retained .84 but had lower sharpness (.54) and more invented traffic (.32). Increasing retention alone does not ensure visually coherent predictions.
+
+The broad pattern is that latent fit, visual sharpness, occupancy mass, action gain and collision count measure different aspects of the task. Prior-mean distillation improves several long-horizon metrics without undoing two-second action response, but its additional planning advantage remains uncertain.
+
+\section{Discussion and Limitations}
+The most consistent finding is improved action response from a restricted invariance objective. The direction replicates across CNN, scratch ViT and MAE-ViT despite differences in visual encoding, and is reflected in simulated front-collision counts at broadly similar progress. The leash effect is not simply a weakness of one encoder. The long-horizon results identify a separate bottleneck in the CNN: posterior and oracle latents represent traffic that the learned prior loses. Distillation improves retention without damaging action gain. This does not establish calibrated prediction or deployment safety.
+
+\textbf{Observational data.} rounD has one realized future per context. Invariance for nonreactive agents is approximate; other vehicles may react even over short horizons. Replay and simplified reactive simulations are controlled evaluations, not real-world interventions.
+
+\textbf{Evaluation scope.} We use one roundabout site, three validation and three test recordings, and predominantly one training seed. Windows may overlap. Checkpoint criteria differ across models (last checkpoint for CNN/MAE, best-ELBO scratch ViT checkpoints). MAE has not been evaluated on the held-out split. We separate validation and test results and do not claim statistically established cross-encoder superiority.
+
+\textbf{Visual abstraction.} Tracked raster inputs avoid sensor noise, detection errors and occlusion. Occupancy maps lack identities and can merge adjacent cars. Retention diagnostics may be sensitive to footprint alignment and merging. A sharper raster need not be a better representation of individual driver intent.
+
+\textbf{Planning and safety.} The planner uses a restricted action set, short episodes and a simplified cost model. Rear impacts and cut-ins are not consistently improved. Geometric warp or guard baselines can outperform learned models on collision counts. Residual collisions have not all been reviewed individually. The evaluation measures simulated behavior, not real-world safety.
+
+\textbf{Pretraining and uncertainty.} A controlled MAE comparison would require matching encoder learning rates, checkpoints, windows and multiple training seeds, including a held-out evaluation. Neither latent variance nor dropout uncertainty should be interpreted as a safety guarantee.
+
+Future work should prioritize paired evaluation on more recordings and independently trained seeds, realistic yielding and entry interaction models, instance-aware occupancy, and prior learning under recurrent rollout states. Comparing planners at matched progress and risk tolerance would strengthen conclusions about planning beyond fixed-weight collision counts.
+
+\section{Conclusion}
+A stochastic world model trained on recorded roundabout behavior can achieve reasonable frame prediction error while underestimating the change in relative vehicle position caused by ego acceleration. Masked counterfactual invariance improves this diagnostic in three visual architectures and reduces simulated front collisions. These improvements are not reflected in lower MSE, and excessive roundabout cut-ins remain unresolved.
+
+Long-horizon fading in CNN is partly associated with the latent prior: posterior and oracle rollouts retain traffic that the standard prior loses. Prior-mean distillation improves four-second retention without harming two-second action gain, but its downstream advantage requires matched-caution evaluation. Together, these findings motivate using action response, object retention and planning trade-offs alongside traditional visual prediction accuracy.
+
+\section*{Reproducibility}
+Implementation, configuration files, training protocol, ablation notes and evaluation summaries are maintained at \href{https://github.com/ok2287-nyu/yield-curve}{the Yield Curve repository}. The companion \href{https://github.com/ok2287-nyu/yield-curve/blob/main/report/results_supplement.md}{results supplement} records detailed ablations and source provenance. The frozen anchor recipe is documented in \texttt{docs/training\_protocol.md}. MAE pretraining and stage results appear in \texttt{docs/vit\_mae\_results.md}, and the latest MAE anchor/v4 evaluation in \texttt{docs/vit\_mae\_v4\_results.md} (PR \#122). The MAE final evaluation used commit \texttt{e02a1fc}, seed 0 and step-20,000 \texttt{last.pt} for both models. Use the recipe files and evaluation scripts with a licensed copy of rounD. Derived per-window CSVs are retained separately rather than redistributed in the public repository. Different sampling protocols are stated in the corresponding sections.
+
+\section*{Contributions}
+Ojaswi Kaushik developed the CNN experiments and common prediction/planning pipeline, investigated counterfactual invariance, and conducted extended long-horizon latent-prior and controller analyses.
+
+Vaibhav Chaudhari developed and evaluated the scratch ViT branch, compared its action response and planning behavior with the CNN framework, consolidated experimental findings and prepared the report.
+
+Gaurav Kumar developed the MAE-ViT branch, implemented masked pretraining and downstream training, and conducted the MAE anchor/v4 evaluation and documentation. All three contributors participated in project discussions and interpretation of results.
+
+
+\begin{thebibliography}{9}
+\bibitem{round} R. Krajewski, T. Moers, J. Bock, L. Vater, and L. Eckstein, The rounD Dataset: A Drone Dataset of Road User Trajectories at Roundabouts in Germany, \emph{IEEE ITSC}, 2020.
+\bibitem{svg} E. Denton and R. Fergus, Stochastic Video Generation with a Learned Prior, \emph{ICML}, PMLR 80, pp. 1174--1183, 2018.
+\bibitem{ppuu} M. Henaff, A. Canziani, and Y. LeCun, Model-Predictive Policy Learning with Uncertainty Regularization for Driving in Dense Traffic, \emph{ICLR}, 2019. \url{https://arxiv.org/abs/1901.02705}.
+\bibitem{confusion} P. de Haan, D. Jayaraman, and S. Levine, Causal Confusion in Imitation Learning, \emph{NeurIPS}, 2019.
+\bibitem{vit} A. Dosovitskiy et al., An Image Is Worth 16$\times$16 Words: Transformers for Image Recognition at Scale, \emph{ICLR}, 2021. \url{https://arxiv.org/abs/2010.11929}.
+\bibitem{mae} K. He et al., Masked Autoencoders Are Scalable Vision Learners, \emph{CVPR}, 2022.
+\bibitem{dagger} S. Ross, G. J. Gordon, and J. A. Bagnell, A Reduction of Imitation Learning and Structured Prediction to No-Regret Online Learning, \emph{AISTATS}, 2011.
+\end{thebibliography}
+\end{document}
