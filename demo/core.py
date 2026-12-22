@@ -19,7 +19,7 @@ for p in (ROOT, os.path.join(ROOT, "scripts")):
 import numpy as np
 import pandas as pd
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from roundabout_wm.controller.cost import CostConfig
 from roundabout_wm.controller.planner import ModelPlanner
@@ -102,6 +102,7 @@ def scene_gain(zoo: "Zoo", name: str, window: int, samples: int = 4, masks: int 
     from plan_rank import score_window
     sim = zoo.sim(name)
     env = zoo.gain_env(sim)
+    torch.manual_seed(0)                      # the dropout masks are drawn from the global generator: fix them
     r = score_window(sim.model, {"stats": sim.stats}, env, int(window), 10, samples, masks, 0, CostConfig(), sim.cfg,
                      zoo.device, zoo.real_cache, name)
     return [] if r is None else ag.cases(env, r[1], sim.cfg.render, 2.0, 0.3)
@@ -116,18 +117,25 @@ def lead_gains(rows: list[dict]) -> dict:
     return out
 
 
+def _font(size: int = 12):
+    try:
+        return ImageFont.load_default(size=size)       # a scalable font (Pillow >= 10.1): proper letter spacing
+    except TypeError:
+        return ImageFont.load_default()
+
+
 def _tile(frame, caption: str, scale: int, sub: str = "") -> Image.Image:
     if frame is None:
         body = np.zeros((64 * scale, 64 * scale, 3), np.uint8)
     else:
         body = to_rgb(frame, scale)
-    cap = 15
+    cap = 18
     im = Image.new("RGB", (64 * scale, 64 * scale + cap), (22, 22, 22))
     im.paste(Image.fromarray(body), (0, cap))
-    d = ImageDraw.Draw(im)
-    d.text((3, 2), caption, fill=(235, 235, 235))
+    d, f = ImageDraw.Draw(im), _font(12)
+    d.text((4, 2), caption, fill=(235, 235, 235), font=f)
     if sub:
-        d.text((3, cap + 3), sub, fill=(255, 205, 90))
+        d.text((4, cap + 3), sub, fill=(255, 205, 90), font=f)
     return im
 
 
@@ -186,8 +194,10 @@ def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress
     bg, bg_m = _background(zoo.data_dir, env.rec_id, cfg)
     if progress:
         progress(0.75, desc="drawing the frames")
-    frames = dv.frames_for_episode(env, steps, imag, anchor_of, f"MPC: {name}", bg, bg_m, cfg, "samples",
-                                   f"   ({'reactive' if referee == 'reactive' else 'log replay'})")
+    import matplotlib
+    with matplotlib.rc_context({"axes.facecolor": "#666666"}):       # outside the map image: grey, not white
+        frames = dv.frames_for_episode(env, steps, imag, anchor_of, f"MPC: {name}", bg, bg_m, cfg, "samples",
+                                       f"   ({'reactive' if referee == 'reactive' else 'log replay'})")
     ims = [Image.fromarray(f).resize((f.shape[1] * 2 // 3, f.shape[0] * 2 // 3)) for f in frames]
     dur = [250] * len(ims)
     dur[0], dur[-1] = 800, 2500

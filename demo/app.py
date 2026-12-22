@@ -51,7 +51,8 @@ def parse_window(text: str) -> int:
 
 def gif_html(data: bytes) -> str:
     b64 = base64.b64encode(data).decode()
-    return f'<img src="data:image/gif;base64,{b64}" style="width:100%;image-rendering:pixelated"/>'
+    return (f'<img src="data:image/gif;base64,{b64}" '
+            f'style="display:block;margin:0 auto;max-width:100%;height:auto;image-rendering:pixelated"/>')
 
 
 def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
@@ -73,8 +74,10 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             progress((i + 0.7) / len(results), desc=f"action gain for {n}")
             g = core.lead_gains(core.scene_gain(zoo, n, w))
             fmt = lambda k: f"{g[k]:+.2f}" if k in g else "n/a"
-            rows.append([n, fmt(("brake", 2)), fmt(("go", 2)), fmt(("brake", 1)), fmt(("go", 1)),
-                         "" if g else "no lead car measurable in this scene at 1 s or 2 s"])
+            b, o = ("brake", 2) in g, ("go", 2) in g
+            note = ("" if b and o else "no lead car measurable at 2 s in this scene" if not (b or o)
+                    else "the other plan is not measurable here (car moved < 2 px, left the view, or faded)")
+            rows.append([n, fmt(("brake", 2)), fmt(("go", 2)), note])
         return gif_html(core.leash_gif(results)), rows
 
     def run_drive(scene, name, referee, progress=gr.Progress()):
@@ -87,8 +90,6 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
 
     with gr.Blocks(title="Yield Curve demo", analytics_enabled=False) as demo:
         gr.Markdown(INTRO)
-        if zoo.missing:
-            gr.Markdown(f"*Models not loaded (checkpoint file not found): {', '.join(zoo.missing)}.*")
         with gr.Tab("The leash"):
             with gr.Row():
                 scene = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
@@ -101,7 +102,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                         "moves with the ego, negative = it moves the wrong way. **n/a** = not measurable for that plan and time: the car "
                         "ahead is not in the lane, moves less than 2 px between plans, has left the view, or has faded in the "
                         "model's picture.")
-            table = gr.Dataframe(headers=["Model", "Brake, 2 s", "Go, 2 s", "Brake, 1 s", "Go, 1 s", "Note"],
+            table = gr.Dataframe(headers=["Model", "Lead-car gain, brake, 2 s", "Lead-car gain, go, 2 s", "Note"],
                                  interactive=False, wrap=True)
             go.click(run_leash, [scene, chosen, seed], [view, table])
         with gr.Tab("Closed-loop drive"):
@@ -110,11 +111,13 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                 model2 = gr.Radio(names, value=(defaults[0] if defaults else None), label="Planner's world model")
                 ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users")
             go2 = gr.Button("Drive 6 s (about 30 s the first time, instant after)", variant="primary")
-            view2 = gr.HTML()
             info = gr.Markdown()
+            view2 = gr.HTML()
             go2.click(run_drive, [scene2, model2, ref], [view2, info])
         with gr.Tab("About"):
             gr.Markdown(ABOUT)
+            gr.Markdown("**Models loaded:** " + ", ".join(names) + (
+                f".  \n*Not loaded (checkpoint file not found): {', '.join(zoo.missing)}.*" if zoo.missing else "."))
     demo.queue(default_concurrency_limit=1)
     return demo
 
