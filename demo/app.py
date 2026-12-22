@@ -29,15 +29,15 @@ changes the gap. The *v4* recipe (counterfactual invariance) fixes most of it.
 Everything shown is rendered from the rounD recordings (validation recordings 18-20) and must stay on this machine."""
 
 ABOUT = """### How to read this demo
-* **The leash tab** imagines three ego plans from the same moment. If the car ahead does not react to the ego, the gap
-  to it must differ between *brake* and *go* by exactly the distance the ego travels differently. The table reports
-  that ratio at 2 s: **1 = correct, 0 = the car moves with the ego, negative = it moves away when the ego speeds up.**
-  It is a one-scene illustration. The benchmark number in the report is the median over many cases (lead-car gain
-  under "go" at 2 s: MAE-ViT 0.35 for the anchor, 0.75 for v4).
+* **The leash tab** imagines three ego plans from the same moment and reports the report's action-gain diagnostic for
+  the lead car of this one scene: **1 = correct, 0 = the car moves with the ego, negative = it moves the wrong way.**
+  A single scene is noisy (the benchmark is a median over many cases; lead gain under "go" at 2 s: MAE-ViT 0.35 for the
+  anchor, 0.75 for v4), and the gain is undefined when there is no measurable lead car.
 * **The drive tab** runs the model-predictive controller (6 acceleration plans, replanned every 0.2 s) among the
   logged road users for 6 s. *Log replay*: others follow their recordings. *Reactive*: others brake for the ego.
   Report numbers over 300 validation windows: front collisions of the MAE-ViT planner 37 (anchor) to 10 (v4).
-* The scenes listed are chosen to show the difference, **and a few where v4 also crashes**. One scene is not evidence;
+* Scene labels refer to **front** collisions in log replay. v4 trades them for other behaviour: it often brakes hard and
+  is rear-ended or makes little progress, and a few scenes have a front collision with v4 too. One scene is not evidence;
   the statistics are in the report.
 * Known limits: cars fade after about 3 s of imagination; cut-ins at roundabout entries are not fixed by v4."""
 
@@ -56,7 +56,7 @@ def gif_html(data: bytes) -> str:
 
 def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
     scenes = [s["label"] for s in json.load(open(os.path.join(HERE, "scenes.json")))["scenes"]]
-    names = zoo.names
+    names = sorted(zoo.names, key=lambda n: "v4" not in n)             # the final recipe (v4) first in every list
     defaults = [n for n in names if n.startswith("MAE-ViT")] or names[:2]
 
     def run_leash(scene, chosen, seed, progress=gr.Progress()):
@@ -68,10 +68,12 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             progress((i + 0.2) / len(chosen), desc=f"imagining with {n}")
             results.append((n, core.leash_rollouts(zoo.sim(n), w, int(seed))))
         rows = []
-        for n, r in results:
-            lr = core.lead_response(r)
-            rows.append([n, f"{lr['gap_brake']:.1f}", f"{lr['gap_go']:.1f}", f"{lr['d_ego']:.1f}",
-                         "n/a" if lr["ratio"] is None else f"{lr['ratio']:+.2f}", lr["note"]])
+        for i, (n, r) in enumerate(results):
+            progress((i + 0.7) / len(results), desc=f"action gain for {n}")
+            g = core.lead_gains(core.scene_gain(zoo, n, w))
+            fmt = lambda k: f"{g[k]:+.2f}" if k in g else "n/a"
+            rows.append([n, fmt(("brake", 2)), fmt(("go", 2)), fmt(("brake", 1)), fmt(("go", 1)),
+                         "" if g else "no lead car measurable in this scene (none in the lane, out of view, or faded)"])
         return gif_html(core.leash_gif(results)), rows
 
     def run_drive(scene, name, referee, progress=gr.Progress()):
@@ -92,8 +94,10 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                 seed = gr.Number(0, precision=0, label="Sample seed")
             go = gr.Button("Imagine the three plans", variant="primary")
             view = gr.HTML()
-            table = gr.Dataframe(headers=["Model", "Gap at 2 s, brake (m)", "Gap at 2 s, go (m)",
-                                          "Ego travel difference (m)", "Lead response (1 = correct)", "Note"],
+            gr.Markdown("**Lead-car action gain for this scene** (the report's diagnostic, same code): how far the model "
+                        "moves the car ahead relative to how far it really moves between plans. 1 = correct, 0 = the car "
+                        "moves with the ego, negative = it moves the wrong way.")
+            table = gr.Dataframe(headers=["Model", "Brake, 2 s", "Go, 2 s", "Brake, 1 s", "Go, 1 s", "Note"],
                                  interactive=False, wrap=True)
             go.click(run_leash, [scene, chosen, seed], [view, table])
         with gr.Tab("Closed-loop drive"):

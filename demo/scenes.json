@@ -1,19 +1,61 @@
 {
-  "note": "Window numbers (indices into the validation split) only; no data. Outcomes are from the closed-loop MPC evaluation of the MAE-ViT anchor and v4 models, log replay, seed 0.",
+  "note": "Window numbers (indices into the validation split) only; no data. Outcomes are FRONT collisions in the closed-loop MPC evaluation of the MAE-ViT anchor and v4 models, log replay, seed 0 (v4 can still be hit from behind or barely move).",
   "scenes": [
-    {"window": 46,    "label": "46: anchor crashes, v4 does not"},
-    {"window": 2582,  "label": "2582: anchor crashes, v4 does not"},
-    {"window": 3169,  "label": "3169: anchor crashes, v4 does not"},
-    {"window": 4997,  "label": "4997: anchor crashes, v4 does not"},
-    {"window": 6023,  "label": "6023: anchor crashes, v4 does not"},
-    {"window": 7056,  "label": "7056: anchor crashes, v4 does not"},
-    {"window": 10198, "label": "10198: anchor crashes, v4 does not"},
-    {"window": 91,    "label": "91: neither crashes"},
-    {"window": 141,   "label": "141: neither crashes"},
-    {"window": 253,   "label": "253: neither crashes"},
-    {"window": 446,   "label": "446: both crash"},
-    {"window": 3969,  "label": "3969: both crash"},
-    {"window": 723,   "label": "723: v4 crashes, anchor does not"},
-    {"window": 8925,  "label": "8925: v4 crashes, anchor does not"}
+    {
+      "window": 46,
+      "label": "46: anchor: front crash, v4: none"
+    },
+    {
+      "window": 2582,
+      "label": "2582: anchor: front crash, v4: none"
+    },
+    {
+      "window": 3169,
+      "label": "3169: anchor: front crash, v4: none"
+    },
+    {
+      "window": 4997,
+      "label": "4997: anchor: front crash, v4: none"
+    },
+    {
+      "window": 6023,
+      "label": "6023: anchor: front crash, v4: none"
+    },
+    {
+      "window": 7056,
+      "label": "7056: anchor: front crash, v4: none"
+    },
+    {
+      "window": 10198,
+      "label": "10198: anchor: front crash, v4: none"
+    },
+    {
+      "window": 91,
+      "label": "91: no front crash"
+    },
+    {
+      "window": 141,
+      "label": "141: no front crash"
+    },
+    {
+      "window": 253,
+      "label": "253: no front crash"
+    },
+    {
+      "window": 446,
+      "label": "446: front crash in both"
+    },
+    {
+      "window": 3969,
+      "label": "3969: front crash in both"
+    },
+    {
+      "window": 723,
+      "label": "723: v4: front crash, anchor: none"
+    },
+    {
+      "window": 8925,
+      "label": "8925: v4: front crash, anchor: none"
+    }
   ]
 }

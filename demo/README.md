@@ -3,7 +3,7 @@
 A Gradio app that runs the trained world models on validation scenes of the rounD roundabout.
 
 * **The leash:** the same real 2 s of context, then three ego plans (brake, coast, go) imagined for 4 s, for any set of
-  models side by side, plus a one-scene readout of how the car ahead responds to the ego.
+  models side by side, plus the report's action-gain diagnostic for the car ahead in that scene.
 * **Closed-loop drive:** the model-predictive controller driving 6 s among the logged road users (log replay or reactive),
   shown as the three-panel video of the presentation, with the collision outcome.
 
@@ -31,6 +31,11 @@ A checkpoint needs only the keys `model`, `wm_cfg`, `stats` and `step`.
 
 ## Notes
 * `scenes.json` holds window numbers only. The labels come from the closed-loop evaluation of the MAE-ViT anchor and v4
-  models (replay, seed 0). They include scenes where v4 also crashes; one scene is not evidence.
+  models (replay, seed 0). Labels are about front collisions only; they include scenes where v4 also crashes. One scene is not evidence.
 * Planning costs about 1 s per decision on a laptop CPU, so a drive takes about 30 s the first time (then it is cached).
-* The "lead response" in the table is a one-scene illustration of the action-gain diagnostic, not the benchmark metric.
+* The gain in the table is the benchmark's own code (`scripts/action_gain.py`) on one window; a single scene is noisy and the gain is undefined when no lead car is measurable.
+
+## Validation
+The per-scene gain uses the benchmark's code (`scripts/action_gain.py`, `plan_rank.score_window`). Run over the benchmark's
+300 validation windows (seed 0) on a laptop CPU, the lead-car median gain at 2 s is: anchor 0.47 (brake) and 0.33 (go);
+v4 0.91 and 0.76. The report has 0.43 / 0.35 and 0.92 / 0.75; the small differences are a different machine and sampling.

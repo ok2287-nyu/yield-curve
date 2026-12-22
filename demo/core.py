@@ -21,15 +21,13 @@ import pandas as pd
 import torch
 from PIL import Image, ImageDraw
 
-from roundabout_wm.controller.cost import CostConfig, predicted_gap
+from roundabout_wm.controller.cost import CostConfig
 from roundabout_wm.controller.planner import ModelPlanner
 from roundabout_wm.controller.replay import ReplayEnv
 from roundabout_wm.sim import ImaginedDrive, to_rgb
 
 PLANS = (("brake -3 m/s2", -3.0), ("coast 0", 0.0), ("go +1.5 m/s2", 1.5))
 STEPS = 20           # 4 s: the horizon the models are trained for
-CHECK = 10           # the 2 s mark used for the lead-gap readout
-GAP_TOO_SMALL = 0.5  # m: ignore plan pairs whose ego travel differs by less than this
 
 
 # ---- model registry ----------------------------------------------------------------------------------------------
@@ -41,6 +39,7 @@ class Zoo:
         self.cache, self.data_dir, self.device = cache, data_dir, device
         base = os.path.dirname(os.path.abspath(models_json))
         self.entries, self.missing, self._sims = {}, [], {}
+        self._gain_env, self.real_cache = None, {}
         for e in json.load(open(models_json)):
             path = os.path.normpath(os.path.join(base, e["ckpt"]))
             (self.entries.__setitem__(e["name"], path) if os.path.exists(path) else self.missing.append(e["name"]))
@@ -55,6 +54,13 @@ class Zoo:
             self._sims[name] = ImaginedDrive.load(self.entries[name], self.cache, self.data_dir, "val", self.device)
         return self._sims[name]
 
+    def gain_env(self, sim: ImaginedDrive) -> ReplayEnv:
+        """One replay environment (10-step horizon) shared by every model: the normalisation statistics are identical."""
+        if self._gain_env is None:
+            split = json.load(open(os.path.join(self.cache, "split.json")))["val"]
+            self._gain_env = ReplayEnv(self.cache, self.data_dir, split, sim.cfg, sim.stats, horizon=10)
+        return self._gain_env
+
     def ckpt_stamp(self, name: str) -> str:
         return str(int(os.path.getmtime(self.entries[name])))
 
@@ -67,7 +73,6 @@ def slug(text: str) -> str:
 @torch.no_grad()
 def leash_rollouts(sim: ImaginedDrive, window: int, seed: int = 0) -> dict:
     """Same real 2 s warm-up, then three ego plans imagined for 4 s, plus the real log for reference."""
-    rc, cc = sim.cfg.render, CostConfig()
     sim.reset(window, seed=seed)
     warm = list(sim.history)
     sim.save("demo_start")
@@ -75,13 +80,7 @@ def leash_rollouts(sim: ImaginedDrive, window: int, seed: int = 0) -> dict:
     for label, acc in PLANS:
         sim.restore("demo_start")
         sim.reseed(seed)
-        frames, s_check = [], None
-        for k in range(STEPS):
-            frames.append(sim.step(accel=acc, curvature=None))
-            if k == CHECK - 1:
-                s_check = sim.s
-        gap = float(predicted_gap(frames[CHECK - 1][1].float(), rc, cc))
-        out["plans"][label] = dict(frames=frames, s=s_check, gap=gap)
+        out["plans"][label] = dict(frames=[sim.step(accel=acc, curvature=None) for _ in range(STEPS)])
     sim.restore("demo_start")
     truth = []
     for k in range(STEPS):
@@ -92,19 +91,26 @@ def leash_rollouts(sim: ImaginedDrive, window: int, seed: int = 0) -> dict:
     return out
 
 
-def lead_response(res: dict) -> dict:
-    """One-scene analogue of the action-gain diagnostic. At 2 s the ego has travelled s_go under 'go' and s_brake under
-    'brake'. If the car ahead does not react to the ego, the gap to it must differ by exactly that distance, so
-    (gap_brake - gap_go) / (s_go - s_brake) is 1 for a correct model and near 0 when the car moves with the ego
-    (the leash). It is an illustration for one scene, not the benchmark metric (which is a median over many cases)."""
-    brake, go = res["plans"][PLANS[0][0]], res["plans"][PLANS[2][0]]
-    d_s = go["s"] - brake["s"]
-    gb, gg = brake["gap"], go["gap"]
-    if not (np.isfinite(gb) and np.isfinite(gg)):
-        return dict(gap_brake=gb, gap_go=gg, d_ego=d_s, ratio=None, note="no car ahead in the lane at 2 s in at least one plan")
-    if d_s < GAP_TOO_SMALL:
-        return dict(gap_brake=gb, gap_go=gg, d_ego=d_s, ratio=None, note="the plans barely differ in ego travel")
-    return dict(gap_brake=gb, gap_go=gg, d_ego=d_s, ratio=(gb - gg) / d_s, note="")
+def scene_gain(zoo: "Zoo", name: str, window: int, samples: int = 4, masks: int = 4) -> list[dict]:
+    """The report's action-gain diagnostic (scripts/action_gain.py, same code) for one window: for every road user and
+    every constant-acceleration plan, how far the model moves it in the ego's frame relative to how far it really
+    moves in the log (1 = correct, 0 = glued to the ego). Rows: group, plan, t, gain, shift_true."""
+    import action_gain as ag
+    from plan_rank import score_window
+    sim = zoo.sim(name)
+    env = zoo.gain_env(sim)
+    r = score_window(sim.model, {"stats": sim.stats}, env, int(window), 10, samples, masks, 0, CostConfig(), sim.cfg,
+                     zoo.device, zoo.real_cache, name)
+    return [] if r is None else ag.cases(env, r[1], sim.cfg.render, 2.0, 0.3)
+
+
+def lead_gains(rows: list[dict]) -> dict:
+    """{(plan, seconds): gain} for the lead road user, from scene_gain rows."""
+    out = {}
+    for r in rows:
+        if r["group"] == "lead":
+            out[(r["plan"], round(r["t"]))] = r["gain"]
+    return out
 
 
 def _tile(frame, caption: str, scale: int, sub: str = "") -> Image.Image:
