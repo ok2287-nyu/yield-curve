@@ -2,6 +2,10 @@
 
 A Gradio app that runs the trained world models on validation scenes of the rounD roundabout.
 
+* **Drive it yourself:** choose a loaded encoder pair and a validation scene (default 2582), then apply brake, gentle
+  brake, coast, go, or a custom acceleration in chunks of up to 0.6 s. Both models reset to the same real context and
+  seed and replay the same actions, with deterministic undo, restart, playback, and an optional fixed-action comparison.
+  The 4 s horizon is enforced. This is imagined traffic, not actual logged future traffic or MPC.
 * **The leash:** the same real 2 s of context, then three ego plans (brake, coast, go) imagined for 4 s, for any set of
   models side by side, plus the report's action-gain diagnostic for the car ahead in that scene.
 * **Closed-loop drive:** the model-predictive controller driving 6 s among the logged road users (log replay or reactive),
@@ -36,6 +40,11 @@ python demo/precompute.py --cache ../demo_cache --data_dir /path/to/rounD/data
 python demo/app.py        --cache ../demo_cache --data_dir /path/to/rounD/data     # http://127.0.0.1:7860
 ```
 A checkpoint needs only the keys `model`, `wm_cfg`, `stats` and `step`.
+The manual tab requires both anchor and v4 for an encoder; absent checkpoints are listed rather than replaced by a fake model.
+
+Run the manual-drive contract tests with `python -m pytest tests/test_manual_drive.py -q` (requires the same installed runtime dependencies).
+For a real-data smoke test, select window 2582, start with a complete encoder pair, repeat the Go/Brake sequences from the same seed,
+check exact undo, and exercise The leash and Closed-loop drive tabs. Never publish these recordings outside authorized course use.
 
 ## Notes
 * `scenes.json` holds window numbers only, ordered by how clearly the leash shows in all three encoders (lead-car gain at

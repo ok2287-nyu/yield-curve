@@ -180,6 +180,94 @@ def leash_gif(results: list[tuple[str, dict]], scale: int | None = None) -> byte
     return buf.getvalue()
 
 
+# ---- drive it yourself --------------------------------------------------------------------------------------------
+MANUAL_ENCODERS = ("CNN", "ViT", "MAE-ViT")
+MANUAL_HORIZON = 20
+MANUAL_CHUNK = 3
+MANUAL_DT = 0.2
+MANUAL_SCALE = 8
+
+
+def manual_encoders(zoo: Zoo) -> tuple[list[str], list[str]]:
+    """Only complete anchor/v4 pairs are selectable; list absent checkpoints explicitly."""
+    available, missing = [], []
+    for encoder in MANUAL_ENCODERS:
+        absent = [f"{encoder} {recipe}" for recipe in ("anchor", "v4")
+                  if f"{encoder} {recipe}" not in zoo.names]
+        if absent:
+            missing.extend(absent)
+        else:
+            available.append(encoder)
+    return available, missing
+
+
+def manual_actions(actions, accel=None, *, undo=False) -> list[float]:
+    """Return a fresh, validated step list; undo precisely one button press (including the final partial chunk)."""
+    values = [float(a) for a in actions]
+    if len(values) > MANUAL_HORIZON or any(not np.isfinite(a) or not -3.0 <= a <= 1.5 for a in values):
+        raise ValueError("Invalid manual drive action history.")
+    if undo:
+        n = len(values) % MANUAL_CHUNK or MANUAL_CHUNK
+        return values[:-n]
+    if accel is None:
+        return values
+    a = float(accel)
+    if not np.isfinite(a) or not -3.0 <= a <= 1.5:
+        raise ValueError("Acceleration must be between -3 and +1.5 m/s².")
+    return values + [a] * min(MANUAL_CHUNK, MANUAL_HORIZON - len(values))
+
+
+def manual_picture(frame, caption: str) -> np.ndarray:
+    """Native model raster enlarged with nearest-neighbour replication, with attribution on the image itself."""
+    tile = np.asarray(_tile(frame, caption, MANUAL_SCALE))
+    return np.concatenate([tile, _footer(tile.shape[1])], axis=0)
+
+
+@torch.no_grad()
+def manual_replay(zoo: Zoo, window: int, seed: int, encoder: str, actions) -> dict:
+    """Reset and replay BOTH shared sims. No session state or saved model state is retained by this function.
+
+    Returns fresh rendered frames (including the last real frame) and actual ego speeds, not simulated UI values.
+    The calling Gradio events serialize access to the shared Zoo, including the existing tabs.
+    """
+    available, _ = manual_encoders(zoo)
+    if encoder not in available:
+        missing = [f"{encoder} {recipe}" for recipe in ("anchor", "v4")
+                   if f"{encoder} {recipe}" not in zoo.names]
+        raise ValueError("Checkpoint pair unavailable: " + ", ".join(missing or [str(encoder)]))
+    plan = manual_actions(actions)
+    result = {}
+    for recipe in ("anchor", "v4"):
+        sim = zoo.sim(f"{encoder} {recipe}")
+        first = sim.reset(int(window), seed=int(seed))
+        frames = [manual_picture(first, f"{recipe.capitalize()} | last real frame")]
+        speeds = [float(sim.state[3])]
+        for i, accel in enumerate(plan, 1):
+            frame = sim.step(accel=accel, curvature=None)
+            frames.append(manual_picture(frame, f"{recipe.capitalize()} | +{i * MANUAL_DT:.1f}s"))
+            speeds.append(float(sim.state[3]))
+        result[recipe] = {"frames": frames, "speeds": speeds}
+    return result
+
+
+def manual_png(frame: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(frame).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def manual_gif(result: dict) -> bytes:
+    """Synchronized full drive, starting at the actual context frame; both pictures retain their attribution."""
+    anchor, v4 = result["anchor"]["frames"], result["v4"]["frames"]
+    if not anchor or len(anchor) != len(v4):
+        raise ValueError("Manual drive frames must be paired.")
+    frames = [Image.fromarray(np.concatenate([a, b], axis=1)) for a, b in zip(anchor, v4)]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:],
+                   duration=[200] * len(frames), loop=0)
+    return buf.getvalue()
+
+
 # ---- closed-loop drive -------------------------------------------------------------------------------------------
 def _background(data_dir: str, rec: int, cfg):
     import cv2

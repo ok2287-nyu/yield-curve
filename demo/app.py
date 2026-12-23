@@ -92,6 +92,122 @@ def gif_html(data: bytes) -> str:
             f'style="display:block;margin:0 auto;max-width:100%;height:auto;image-rendering:pixelated"/>')
 
 
+def manual_pair_html(result: dict) -> str:
+    """Two responsive images; raster generation and attribution are handled in core."""
+    pictures = []
+    for recipe, label in (("anchor", "Anchor"), ("v4", "v4")):
+        data = base64.b64encode(core.manual_png(result[recipe]["frames"][-1])).decode()
+        pictures.append(f'<img src="data:image/png;base64,{data}" alt="{label} world model" '
+                        'style="width:100%;max-width:512px;height:auto;image-rendering:pixelated;min-width:0"/>')
+    return ('<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));'
+            'gap:12px;max-width:1040px;margin:0 auto">' + "".join(pictures) + '</div>')
+
+
+def manual_drive_tab(zoo: core.Zoo, scenes: list[str]):
+    """Session-local action list; shared sims are always reset and replayed in the serialized queue."""
+    encoders, missing = core.manual_encoders(zoo)
+    default = "CNN" if "CNN" in encoders else (encoders[0] if encoders else None)
+    fixed = {"Brake": -3.0, "Coast": 0.0, "Go": 1.5}
+    default_scene = next((s for s in scenes if parse_window(s) == 2582), scenes[0])
+
+    def render(state, comparison):
+        if state is None:
+            return (None, "", "", "Select a scene and press Start.", "", "",
+                    *[gr.update(interactive=False) for _ in range(8)])
+        actions = state["actions"]
+        n = len(actions)
+        result = core.manual_replay(zoo, state["window"], state["seed"], state["encoder"], actions)
+        second = ""
+        if comparison in fixed:
+            other = core.manual_replay(zoo, state["window"], state["seed"], state["encoder"], [fixed[comparison]] * n)
+            second = f"<h4>Fixed comparison: {comparison} from the start</h4>" + manual_pair_html(other)
+        speeds = {key: val["speeds"][-1] * 3.6 for key, val in result.items()}
+        info = (f"**{state['encoder']} · Window {state['window']} · Seed {state['seed']}** | "
+                f"Time: **+{n * core.MANUAL_DT:.1f} s of 4.0 s** | "
+                f"Ego speed: Anchor **{speeds['anchor']:.1f} km/h** · v4 **{speeds['v4']:.1f} km/h**")
+        if n == core.MANUAL_HORIZON:
+            info += "  \n**4.0 s horizon reached.** Undo or Restart to continue exploring."
+        strips = [f"`{actions[i]:+.1f} m/s² × {len(actions[i:i+core.MANUAL_CHUNK])} steps`"
+                  for i in range(0, n, core.MANUAL_CHUNK)]
+        history = "**Actions so far:** " + (" → ".join(strips) if strips else "None (last real frame)")
+        return (state, manual_pair_html(result), second, info, history, "",
+                *[gr.update(interactive=n < core.MANUAL_HORIZON) for _ in range(5)],
+                gr.update(interactive=n > 0), gr.update(interactive=True), gr.update(interactive=n > 0))
+
+    def start(scene, seed, encoder, comparison):
+        if encoder not in encoders:
+            raise gr.Error("Select a complete anchor/v4 checkpoint pair.")
+        return render({"window": parse_window(scene), "seed": int(seed), "encoder": encoder, "actions": []}, comparison)
+
+    def update(state, comparison, accel=None, undo=False, restart=False):
+        if state is None:
+            raise gr.Error("Press Start first.")
+        new = dict(state)
+        new["actions"] = [] if restart else core.manual_actions(state["actions"], accel, undo=undo)
+        return render(new, comparison)
+
+    def play(state):
+        if state is None or not state["actions"]:
+            raise gr.Error("Start a drive and apply an action first.")
+        result = core.manual_replay(zoo, state["window"], state["seed"], state["encoder"], state["actions"])
+        return gif_html(core.manual_gif(result))
+
+    with gr.Tab("Drive it yourself"):
+        gr.Markdown("**Try Go for 2 s, restart, then Brake for 2 s. Watch the gap to the car ahead.**")
+        gr.Markdown("You control the ego's acceleration along the recorded route; the pictures after Start are the "
+                    "models' imagined road users, not the recorded future or a closed-loop controller.")
+        if missing:
+            gr.Markdown("**Unavailable checkpoints:** " + ", ".join(missing) + ".")
+        if not encoders:
+            gr.Markdown("No complete anchor/v4 checkpoint pair is loaded. Configure both checkpoints in the model list.")
+        with gr.Row():
+            scene = gr.Dropdown(scenes, value=default_scene, label="Scene (validation window)", scale=3)
+            encoder = gr.Dropdown(encoders, value=default, label="Encoder", interactive=bool(encoders))
+            seed = gr.Number(0, precision=0, label="Sample seed", scale=1)
+        with gr.Row():
+            start_button = gr.Button("Start", variant="primary", interactive=bool(encoders))
+            comparison = gr.Dropdown(["None", "Brake", "Coast", "Go"], value="None", label="Compare with")
+        state = gr.State(None)
+        images = gr.HTML()
+        compare_images = gr.HTML()
+        info = gr.Markdown("Select a scene and press Start.")
+        history = gr.Markdown()
+        with gr.Row():
+            brake = gr.Button("Brake (−3)", interactive=False)
+            gentle = gr.Button("Gentle brake (−1.5)", interactive=False)
+            coast = gr.Button("Coast (0)", interactive=False)
+            go = gr.Button("Go (+1.5)", variant="primary", interactive=False)
+        with gr.Row():
+            slider = gr.Slider(-3, 1.5, value=0, step=0.1, label="Acceleration (m/s²)")
+            apply = gr.Button("Apply", interactive=False)
+        gr.Markdown("Each press advances up to 3 steps (0.6 s). The last press stops exactly at 4.0 s.")
+        with gr.Row():
+            undo = gr.Button("Undo last action", interactive=False)
+            restart = gr.Button("Restart", interactive=False)
+            play_button = gr.Button("Play my drive", interactive=False)
+        animation = gr.HTML()
+        gr.HTML(_chip("#39e639") + "green = other road users &nbsp; " + _chip("#4b1fff") + "blue = you &nbsp; "
+                + _chip("#8b1a1a") + "red = road")
+        gr.Markdown("One scene is an example; the report has the statistics.")
+        outputs = [state, images, compare_images, info, history, animation, brake, gentle, coast, go, apply, undo,
+                   restart, play_button]
+        # Use the same queue group as the other tabs so two users never interleave mutations of one Zoo's sims.
+        event = dict(concurrency_id="zoo-sim", concurrency_limit=1)
+        start_button.click(start, [scene, seed, encoder, comparison], outputs, **event)
+        def action_callback(accel):
+            def action(s, c):
+                return update(s, c, accel=accel)
+            return action
+
+        for button, accel in ((brake, -3.), (gentle, -1.5), (coast, 0.), (go, 1.5)):
+            button.click(action_callback(accel), [state, comparison], outputs, **event)
+        apply.click(lambda s, c, a: update(s, c, accel=a), [state, comparison, slider], outputs, **event)
+        undo.click(lambda s, c: update(s, c, undo=True), [state, comparison], outputs, **event)
+        restart.click(lambda s, c: update(s, c, restart=True), [state, comparison], outputs, **event)
+        comparison.change(render, [state, comparison], outputs, **event)
+        play_button.click(play, [state], [animation], **event)
+
+
 def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
     with open(os.path.join(HERE, "scenes.json")) as f:
         scenes = [s["label"] for s in json.load(f)["scenes"]]
@@ -141,6 +257,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
 
     with gr.Blocks(title="Yield Curve demo", analytics_enabled=False) as demo:
         gr.Markdown(INTRO)
+        manual_drive_tab(zoo, scenes)
         with gr.Tab("The leash"):
             with gr.Row():
                 scene = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)",
@@ -156,7 +273,8 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                         "1 = correct, 0 = the car moves with the ego, negative = it moves the wrong way.")
             table = gr.Dataframe(interactive=False, wrap=True, visible=False)   # appears after the first run
             foot = gr.Markdown()
-            go.click(run_leash, [scene, chosen, seed], [view, table, status, foot], show_progress_on=[status])
+            go.click(run_leash, [scene, chosen, seed], [view, table, status, foot], show_progress_on=[status],
+                     concurrency_id="zoo-sim", concurrency_limit=1)
         with gr.Tab("Closed-loop drive"):
             with gr.Row():
                 scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)",
@@ -169,7 +287,8 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             gr.Markdown("<small>The first run of a scene takes about 30 s; repeating it is instant.</small>")
             info = gr.Markdown(min_height=56)           # progress bar, then the outcome, above the video
             view2 = gr.HTML()
-            go2.click(run_drive, [scene2, model2, ref], [view2, info], show_progress_on=[info])
+            go2.click(run_drive, [scene2, model2, ref], [view2, info], show_progress_on=[info],
+                      concurrency_id="zoo-sim", concurrency_limit=1)
         with gr.Tab("About"):
             gr.Markdown(ABOUT)
             gr.Markdown("**Models loaded:** " + ", ".join(names) + (
