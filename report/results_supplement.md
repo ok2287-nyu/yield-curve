@@ -399,7 +399,7 @@ The open-loop ViT MPC had 49 front, 52 front-or-side and 10 rear collisions in t
 
 ### Held-out result provenance
 
-The repository README lists 30 → 6 test collisions for the scratch ViT, and 31 → 4 for a second seed, as previously reported values marked not independently verified. These are README-reported values only. The detailed scratch-ViT record covers validation, so the test denominator, collision category, checkpoint, and seed definition are not independently corroborated. Do not pool with verified validation or CNN test results. The half-weight invariance run is unverified, not a measured negative result.
+Scratch ViT per-window test CSVs contain recordings 21-23 and 300 matched windows. Front collisions are 30 to 6 in replay and 31 to 4 in reactive replay, for policies labelled seed 0. The CSVs do not establish a second training seed; the exact evaluation command, checkpoint files, and code revision remain unverified. Keep these results separate from the CNN test comparison until protocols are reconciled. The half-weight invariance run is unverified, not a measured negative result.
 
 ## MAE-ViT
 
@@ -408,6 +408,6 @@ Full aggregate tables, protocols, pretraining and stage-1/2 results (including t
 ## Run coverage and outstanding verification
 
 - CNN deterministic action-gain and MPC results are not available in the consolidation; do not infer them from the stochastic checkpoints.
-- Scratch ViT includes deterministic, anchor, fixed-prior, open-loop 10%, and v4; half-weight v4 is unverified. The README test claims need underlying provenance.
+- Scratch ViT includes deterministic, anchor, fixed-prior, open-loop 10%, and v4; half-weight v4 is unverified. Test collision counts were checked against per-window CSVs; evaluation command, checkpoint files, and code revision need confirmation.
 - MAE includes pretraining, deterministic, an older superseded stochastic recipe, anchor, and v4; no held-out evaluations.
 - No new training is required to report the established results. For stronger claims, replicate across independently trained seeds and recordings; verify individual residual collisions and the matched-caution trade-off.

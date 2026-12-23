@@ -43,13 +43,15 @@ another car between the two imagined futures with how far it really moves relati
   to follow their **true recorded future** (counterfactual invariance against the truth, plus abduction of
   the latent). Softer versions, which only asked imagined futures to agree with each other, were gamed.
 
-Closed-loop planner collision counts on held-out recordings (front collisions for CNN and MAE-ViT; the scratch-ViT test counts are previously reported README figures without detailed test outputs):
+Closed-loop planner front-collision counts (CNN and scratch ViT on test; MAE-ViT on validation):
 
 | Encoder | Baseline | v4 | Split |
 | --- | --- | --- | --- |
 | CNN | 31 | **8** | test |
-| ViT (from scratch) | 30 | **6** | test, previously reported (second seed: 31 to 4; not independently verified) |
+| ViT (from scratch) | 30 | **6** | test replay, 300 windows; seed-0 policy labels; counts checked against CSV; run provenance incomplete |
 | MAE-pretrained ViT | 37 | **10** | validation, replay, paired exact McNemar p = 4.6e-7 |
+
+Scratch ViT test reactive replay yields 31 to 4 front collisions over 300 windows in the same seed-0-labeled policies. These CSVs do not establish a second training seed; the exact evaluation command, checkpoint files, and code revision remain unverified.
 
 The matched validation evaluations show a large collision reduction within each encoder. Further loosening the leash in CNN experiments did not clearly improve collision counts.
 
