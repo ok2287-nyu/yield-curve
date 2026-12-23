@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import gradio as gr
+import pandas as pd
 
 import core
 
@@ -84,13 +85,13 @@ def gif_html(data: bytes) -> str:
 def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
     with open(os.path.join(HERE, "scenes.json")) as f:
         scenes = [s["label"] for s in json.load(f)["scenes"]]
-    def order(n: str):                                   # by encoder, then anchor before v4 (each pair reads as before / after)
+    def order(n: str):                                   # all v4 models, then E1-mu-B, then all anchors; each by encoder
         enc = {"MAE-ViT": 0, "CNN": 1, "ViT": 2}.get(n.rsplit(" ", 1)[0], 3)
-        kind = {"anchor": 0, "v4": 1}.get(n.rsplit(" ", 1)[-1], 2)
-        return enc, kind
+        kind = {"v4": 0, "anchor": 2}.get(n.rsplit(" ", 1)[-1], 1)
+        return kind, enc
 
     names = sorted(zoo.names, key=order)
-    defaults = [n for n in ("MAE-ViT anchor", "MAE-ViT v4", "CNN anchor", "CNN v4") if n in names] or names[:2]
+    defaults = [n for n in ("MAE-ViT v4", "CNN v4", "MAE-ViT anchor", "CNN anchor") if n in names] or names[:2]
 
     def run_leash(scene, chosen, seed, progress=gr.Progress()):
         w = parse_window(scene)
@@ -100,16 +101,25 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
         for i, n in enumerate(sorted(chosen, key=order)):
             progress((i + 0.2) / len(chosen), desc=f"imagining with {n}")
             results.append((n, core.leash_rollouts(zoo.sim(n), w, int(seed))))
-        rows = []
+        gains = {}
         for i, (n, r) in enumerate(results):
             progress((i + 0.7) / len(results), desc=f"action gain for {n}")
-            g = core.lead_gains(core.scene_gain(zoo, n, w))
-            fmt = lambda k: f"{g[k]:+.2f}" if k in g else "n/a"
-            b, o = ("brake", 2) in g, ("go", 2) in g
-            note = ("" if b and o else "no lead car measurable at 2 s" if not (b or o)
-                    else ("go" if b else "brake") + " not measurable here")
-            rows.append([n, fmt(("brake", 2)), fmt(("go", 2)), note])
-        return gif_html(core.leash_gif(results)), rows, ""
+            gains[n] = core.lead_gains(core.scene_gain(zoo, n, w))
+        shown = [(plan, label) for plan, label in (("brake", "brake"), ("go", "go"))
+                 if any((plan, 2) in g for g in gains.values())]
+        view_html = gif_html(core.leash_gif(results))
+        if not shown:
+            return (view_html, gr.update(visible=False), "",
+                    "*The lead-car gain cannot be measured in this scene (no lead car in the lane, or it is out of view "
+                    "or has faded). Compare the pictures instead, or pick scene 2582 or 7056.*")
+        df = pd.DataFrame([[n] + [f"{g[(p, 2)]:+.2f}" if (p, 2) in g else "n/a" for p, _ in shown]
+                           for n, g in gains.items()], columns=["Model"] + [f"Lead-car gain, {l}, 2 s" for _, l in shown])
+        missing = [l for l in ("brake", "go") if l not in [x for _, x in shown]]
+        foot = ("*Not shown for " + " and ".join(missing) + ": not measurable in this scene. The gain compares the "
+                "plan with the human's own plan, so it is undefined when the ego moves almost the same under both "
+                "(for example the human is already stopped), or when the lead car is out of view or has faded.*"
+                if missing else "")
+        return view_html, gr.update(value=df, visible=True), "", foot
 
     def run_drive(scene, name, referee, progress=gr.Progress()):
         w = parse_window(scene)
@@ -132,13 +142,11 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             status = gr.Markdown(min_height=56)        # the progress bar lives here, above the animation
             view = gr.HTML()
             gr.Markdown("**Lead-car action gain for this scene** (the report's diagnostic, same code): how far the model "
-                        "moves the car ahead relative to how far it really moves between plans. 1 = correct, 0 = the car "
-                        "moves with the ego, negative = it moves the wrong way. **n/a** = not measurable for that plan and time: the car "
-                        "ahead is not in the lane, moves less than 2 px between plans, has left the view, or has faded in the "
-                        "model's picture.")
-            table = gr.Dataframe(headers=["Model", "Lead-car gain, brake, 2 s", "Lead-car gain, go, 2 s", "Note"],
-                                 interactive=False, wrap=True)
-            go.click(run_leash, [scene, chosen, seed], [view, table, status], show_progress_on=[status])
+                        "moves the car ahead relative to how far it really moves between plans. "
+                        "1 = correct, 0 = the car moves with the ego, negative = it moves the wrong way.")
+            table = gr.Dataframe(interactive=False, wrap=True, visible=False)   # appears after the first run
+            foot = gr.Markdown()
+            go.click(run_leash, [scene, chosen, seed], [view, table, status, foot], show_progress_on=[status])
         with gr.Tab("Closed-loop drive"):
             with gr.Row():
                 scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
