@@ -85,6 +85,10 @@ python scripts/yield_line_eval.py ... # entries, gaps, cut-ins at the yield line
 `scripts/hpc/` contains Slurm scripts for many experiments. See the results documents for run settings and known provenance gaps.
 Setup details, conventions and the team workflow: [`docs/team_setup.md`](docs/team_setup.md).
 
+**Where things are.** Everything is on `main`: the code, the report (`report/`), the numbers-only results
+(`docs/*_results.md`, `report/results_supplement.md`) and the local Gradio demo ([`demo/README.md`](demo/README.md)),
+which needs your own rounD copy and the checkpoints.
+
 ## Layout
 
 ```
