@@ -3,7 +3,7 @@
   {"name": "MAE-ViT anchor", "ckpt": "../../demo_models/mae_anchor_demo.pt"},
   {"name": "CNN v4",         "ckpt": "../../demo_models/ab_inv4_01_demo.pt"},
   {"name": "CNN anchor",     "ckpt": "../../demo_models/ab_anchor_demo.pt"},
-  {"name": "CNN E1-mu-B (long-horizon prior fix)", "ckpt": "../../demo_models/e1mu_B_demo.pt"},
+  {"name": "CNN E1-mu-B", "ckpt": "../../demo_models/e1mu_B_demo.pt"},
   {"name": "ViT v4",         "ckpt": "../../demo_models/vit_v4_demo.pt"},
   {"name": "ViT anchor",     "ckpt": "../../demo_models/vit_anchor_demo.pt"}
 ]

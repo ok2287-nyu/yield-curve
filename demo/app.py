@@ -92,11 +92,12 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
         gr.Markdown(INTRO)
         with gr.Tab("The leash"):
             with gr.Row():
-                scene = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
-                chosen = gr.CheckboxGroup(names, value=defaults, label="Models (two or three fit on screen)")
-                seed = gr.Number(0, precision=0, label="Sample seed")
+                scene = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)",
+                                    scale=3)
+                seed = gr.Number(0, precision=0, label="Sample seed", scale=1)
+            chosen = gr.CheckboxGroup(names, value=defaults, label="Models (two or three fit on screen)")
             go = gr.Button("Imagine the three plans", variant="primary")
-            status = gr.Markdown(min_height=70)        # the progress bar lives here, above the animation
+            status = gr.Markdown(min_height=56)        # the progress bar lives here, above the animation
             view = gr.HTML()
             gr.Markdown("**Lead-car action gain for this scene** (the report's diagnostic, same code): how far the model "
                         "moves the car ahead relative to how far it really moves between plans. 1 = correct, 0 = the car "
@@ -112,7 +113,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                 model2 = gr.Radio(names, value=(defaults[0] if defaults else None), label="Planner's world model")
                 ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users")
             go2 = gr.Button("Drive 6 s (about 30 s the first time, instant after)", variant="primary")
-            info = gr.Markdown(min_height=70)           # progress bar, then the outcome, above the video
+            info = gr.Markdown(min_height=56)           # progress bar, then the outcome, above the video
             view2 = gr.HTML()
             go2.click(run_drive, [scene2, model2, ref], [view2, info], show_progress_on=[info])
         with gr.Tab("About"):
