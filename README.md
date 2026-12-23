@@ -43,16 +43,15 @@ another car between the two imagined futures with how far it really moves relati
   to follow their **true recorded future** (counterfactual invariance against the truth, plus abduction of
   the latent). Softer versions, which only asked imagined futures to agree with each other, were gamed.
 
-Front and side crashes of the model planner, closed loop on held-out recordings:
+Closed-loop planner collision counts on held-out recordings (front collisions for CNN and MAE-ViT; the scratch-ViT test counts are previously reported README figures without detailed test outputs):
 
 | Encoder | Baseline | v4 | Split |
 | --- | --- | --- | --- |
 | CNN | 31 | **8** | test |
-| ViT (from scratch) | 30 | **6** | test, p = 3.5×10⁻⁵ (second seed: 31 → 4) |
-| MAE-pretrained ViT | 37 | **10** | validation, p = 4×10⁻⁵ |
+| ViT (from scratch) | 30 | **6** | test, previously reported (second seed: 31 to 4; not independently verified) |
+| MAE-pretrained ViT | 37 | **10** | validation, replay, paired exact McNemar p = 4.6e-7 |
 
-Across every model we trained, crashes fall about five-fold from a strong leash to v4, then flatten:
-loosening the leash further no longer helps.
+The matched validation evaluations show a large collision reduction within each encoder. Further loosening the leash in CNN experiments did not clearly improve collision counts.
 
 ## What else we found
 
@@ -64,10 +63,10 @@ loosening the leash further no longer helps.
 - **Cars fade in imagination, and it's the latent.** With the true future in the loop (posterior), cars
   persist; under the factorised prior, a third or more fade within 4 s. A PPUU-style global latent keeps
   more of them (mass 0.54 → 0.68–0.72) but as blur (sharpness 0.77 → 0.59–0.60), with no fewer crashes.
-- **Negative results:** MAE pretraining did not help; training on the model's own rollouts gave the best
+- **Negative results:** we did not observe a clear MAE pretraining benefit (not a controlled comparison); training on the model's own rollouts gave the best
   forecasts and the worst leash.
 
-The full write-up is in the course report (link to follow).
+The full write-up is in the [course report (PDF)](report/Yield_Curve_Report.pdf), with [LaTeX source](report/Yield_Curve_Report.tex) and a [detailed results supplement](report/results_supplement.md). The report distinguishes validation from test results and documents protocols and limitations.
 
 ## Running it
 
