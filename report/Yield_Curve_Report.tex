@@ -204,7 +204,13 @@ MAE-ViT & .43 $\to$ .92 & .35 $\to$ .75\\
 \bottomrule
 \end{tabular}
 \end{table}
-Table~\ref{tab:gain} shows the main diagnostic result: for all encoders, v4 increases gain under both braking and acceleration. The largest issue in the anchor is the acceleration response: approximately two-thirds of the expected relative displacement is missing. This decreases substantially with invariance. Stationary-target braking gain was already high (CNN .95 to .96; ViT .915 to .940). The objective particularly helps the difficult moving-lead case.
+\begin{figure}[t]
+\centering
+\IfFileExists{figs/leash_w2571.png}{\includegraphics[width=\columnwidth]{figs/leash_w2571.png}}{\fbox{\parbox{.9\columnwidth}{\centering\small figure file figs/leash\_w2571.png missing}}}
+\caption{The leash in one validation window (CNN, ego plan ``go''). The window was chosen as the anchor's median lead-car gain over the 81 eligible cases (.34); v4 on the same window has gain .76. ``True, if go'' shows the logged road users seen from where the ego would be under ``go'', with nobody reacting. Model rows show the mean prediction over prior samples and dropout masks (green) with the road (red) and ego (blue). In the ``where?'' rows the yellow outline marks where the lead vehicle is if it does not react (gain 1) and the magenta outline where it would be if it moved with the ego (gain 0). Frames are rendered from rounD trajectories [1] for illustration.}
+\label{fig:leash}
+\end{figure}
+Table~\ref{tab:gain} shows the main diagnostic result (Figure~\ref{fig:leash} shows one window): for all encoders, v4 increases gain under both braking and acceleration. The largest issue in the anchor is the acceleration response: approximately two-thirds of the expected relative displacement is missing. This decreases substantially with invariance. Stationary-target braking gain was already high (CNN .95 to .96; ViT .915 to .940). The objective particularly helps the difficult moving-lead case.
 
 The scratch ViT open-loop variant exhibits gain of only .03 during braking and .11 during acceleration despite relatively good MSE. Increased reliance on open-loop training is therefore not sufficient to learn the required geometry. In the paired ViT analysis there were 69 common eligible braking cases and 72 acceleration cases. MAE lead-brake gain IQR narrows from [-.11,.93] to [.84,1.05]. Follower gain need not be one because a follower may actually react.
 
