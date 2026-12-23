@@ -88,16 +88,29 @@ python demo/static_app.py    --assets ../space_assets                           
 python demo/make_space.py    --assets ../space_assets --out ../space                                      # folder to upload
 ```
 `make_space.py` refuses to package anything but animations, stored animation rows and small json files, so the data, the cache
-and the weights cannot end up in the Space. To publish (you must be logged in, `huggingface-cli login`, and the Space repo is
-public unless you create it private; every file in a public Space can be downloaded, so take it down after grading):
+and the weights cannot end up in the Space. A private Space cannot be opened by someone without a Hugging Face account, so to
+give a reader just a link and a password the clips are kept in a **private dataset repo** and the Space is **code only**:
+the Space downloads the clips at start-up with a read-only token and puts the whole page behind a login (`DEMO_USER`, default
+`professor`, and `DEMO_PASSWORD`; on a Space it refuses to start without the password).
+```bash
+python demo/make_space.py --assets ../space_assets --out ../space --split     # ../space/space (code), ../space/dataset (clips)
+```
 ```python
 from huggingface_hub import HfApi
-api = HfApi()
-api.create_repo("<user>/yield-curve-demo", repo_type="space", space_sdk="gradio")        # add private=True to restrict it
-api.upload_folder(folder_path="../space", repo_id="<user>/yield-curve-demo", repo_type="space")
-# after grading: api.delete_repo("<user>/yield-curve-demo", repo_type="space")
+api = HfApi()                                    # needs `hf auth login` first
+data, space = "<user>/yield-curve-demo-assets", "<user>/yield-curve-demo"
+api.create_repo(data, repo_type="dataset", private=True)
+api.upload_folder(folder_path="../space/dataset", repo_id=data, repo_type="dataset")
+api.create_repo(space, repo_type="space", space_sdk="gradio")                       # public, but it holds code only
+api.add_space_variable(space, "DEMO_ASSETS_REPO", data)
+api.add_space_secret(space, "DEMO_PASSWORD", "<password>")
+# HF_TOKEN: create a fine-grained token with READ access to the dataset repo only (huggingface.co/settings/tokens) and add it
+# as a Space secret named HF_TOKEN in the Space settings. Then upload the code (this starts the build):
+api.upload_folder(folder_path="../space/space", repo_id=space, repo_type="space")
+# after grading: api.delete_repo(space, repo_type="space"); api.delete_repo(data, repo_type="dataset")
 ```
-The rendered clips are rounD content: the Space README and every page carry the attribution, and sharing is limited to the course.
+The rendered clips are rounD content: the pages and every animation carry the attribution, access is by password, and sharing is
+limited to the course. Without `--split` the clips are bundled into the Space itself (then they are as public as the Space).
 
 ## Notes
 * `scenes.json` holds window numbers only, ordered by how clearly the leash shows in all three encoders (lead-car gain at

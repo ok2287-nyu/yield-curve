@@ -53,6 +53,27 @@ ABOUT = """### How to read this demo
   the four models marked in the drive tab)."""
 
 
+def resolve_assets(assets: str) -> str:
+    """The folder written by export_static.py: given directly, or downloaded from a private Hugging Face dataset repo
+    (DEMO_ASSETS_REPO, read with the HF_TOKEN secret) when the Space ships the code only."""
+    if os.path.exists(os.path.join(assets, "manifest.json")):
+        return assets
+    repo = os.environ.get("DEMO_ASSETS_REPO")
+    if not repo:
+        raise SystemExit(f"no pre-rendered assets in {assets}: run demo/export_static.py, or set DEMO_ASSETS_REPO")
+    from huggingface_hub import snapshot_download
+    return snapshot_download(repo_id=repo, repo_type="dataset", token=os.environ.get("HF_TOKEN"))
+
+
+def credentials():
+    """(user, password) for the login page, from DEMO_USER / DEMO_PASSWORD. On a Space the password is mandatory: the app
+    refuses to start without it, so the rendered clips can never be served openly by mistake."""
+    pw = os.environ.get("DEMO_PASSWORD")
+    if os.environ.get("SPACE_ID") and not pw:
+        raise SystemExit("DEMO_PASSWORD is not set: set it as a Space secret before starting")
+    return (os.environ.get("DEMO_USER", "professor"), pw) if pw else None
+
+
 def build(assets: str) -> gr.Blocks:
     with open(os.path.join(assets, "manifest.json")) as f:
         manifest = json.load(f)
@@ -132,11 +153,12 @@ def main():
     p.add_argument("--assets", default=ASSETS, help="folder written by demo/export_static.py")
     p.add_argument("--port", type=int, default=7860)
     a = p.parse_args()
-    demo = build(a.assets)
+    auth = credentials()
+    demo = build(resolve_assets(a.assets))
     if os.environ.get("SPACE_ID"):                      # on a Hugging Face Space: its own host and port settings
-        demo.launch()
+        demo.launch(auth=auth)
     else:
-        demo.launch(server_name="127.0.0.1", server_port=a.port, share=False)
+        demo.launch(server_name="127.0.0.1", server_port=a.port, share=False, auth=auth)
 
 
 if __name__ == "__main__":

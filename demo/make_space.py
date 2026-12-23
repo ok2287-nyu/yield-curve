@@ -32,6 +32,8 @@ A pre-rendered, interactive view of the project's world models on validation sce
 2 s of context imagined under brake, coast and go for the anchor and v4 models (MAE-ViT, CNN, scratch ViT), the report's
 action-gain diagnostic for the car ahead, and closed-loop planning videos. Nothing is computed on this page.
 
+Access: the page is password-protected and meant for the course (ask the authors for the password).
+
 Code, report and the live (non-pre-rendered) demo: https://github.com/ok2287-nyu/yield-curve (folder `demo/`).
 
 **rounD dataset (c) fka.** Every image here is rendered from the rounD recordings and is shown for use within the course
@@ -43,6 +45,7 @@ https://www.levelxdata.com/round-dataset
 REQUIREMENTS = """numpy
 pandas
 pillow
+huggingface_hub
 """
 
 
@@ -50,6 +53,9 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--assets", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--split", action="store_true",
+                   help="code only in <out>/space, the clips in <out>/dataset (for a PRIVATE dataset repo the Space reads "
+                        "with a token); without it the clips are bundled into the Space itself")
     a = p.parse_args()
     for need in ("manifest.json", "gains.json", "leash", "drive"):
         if not os.path.exists(os.path.join(a.assets, need)):
@@ -59,16 +65,23 @@ def main():
         raise SystemExit(f"refusing to package files that are not animations or json: {bad[:5]}")
     if os.path.exists(a.out):
         raise SystemExit(f"{a.out} already exists; remove it first")
-    os.makedirs(a.out)
-    shutil.copyfile(os.path.join(HERE, "static_app.py"), os.path.join(a.out, "app.py"))
+    space = os.path.join(a.out, "space") if a.split else a.out
+    os.makedirs(space)
+    shutil.copyfile(os.path.join(HERE, "static_app.py"), os.path.join(space, "app.py"))
     for f in ("ui_common.py", "gifs.py", "scenes.json"):
-        shutil.copyfile(os.path.join(HERE, f), os.path.join(a.out, f))
-    shutil.copytree(a.assets, os.path.join(a.out, "assets"))
-    open(os.path.join(a.out, "README.md"), "w").write(README)
-    open(os.path.join(a.out, "requirements.txt"), "w").write(REQUIREMENTS)
-    total = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(a.out) for f in fs)
-    biggest = max((os.path.getsize(os.path.join(r, f)), f) for r, _, fs in os.walk(a.out) for f in fs)
-    print(f"wrote {a.out}: {total / 1e6:.0f} MB, largest file {biggest[1]} ({biggest[0] / 1e6:.1f} MB)")
+        shutil.copyfile(os.path.join(HERE, f), os.path.join(space, f))
+    if a.split:
+        shutil.copytree(a.assets, os.path.join(a.out, "dataset"))
+    else:
+        shutil.copytree(a.assets, os.path.join(space, "assets"))
+    open(os.path.join(space, "README.md"), "w").write(README)
+    open(os.path.join(space, "requirements.txt"), "w").write(REQUIREMENTS)
+    for name in (["space", "dataset"] if a.split else [""]):
+        d = os.path.join(a.out, name)
+        files = [os.path.join(r_, f) for r_, _, fs in os.walk(d) for f in fs]
+        biggest = max((os.path.getsize(f), os.path.basename(f)) for f in files)
+        print(f"wrote {d}: {sum(os.path.getsize(f) for f in files) / 1e6:.1f} MB in {len(files)} files, "
+              f"largest {biggest[1]} ({biggest[0] / 1e6:.1f} MB)")
 
 
 if __name__ == "__main__":
