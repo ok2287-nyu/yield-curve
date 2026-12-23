@@ -12,7 +12,15 @@ Image layout: forward = up (towards row 0), left = towards column 0.
 """
 from __future__ import annotations
 
-import cv2
+import os
+try:
+    import cv2
+except ImportError:
+    # Explicitly opt in only for independent synthetic runs; recorded-data rendering
+    # still requires OpenCV and never silently changes rasterization.
+    if os.environ.get("YIELD_SYNTHETIC_PIL") != "1":
+        raise
+    cv2 = None
 import numpy as np
 
 from .config import RenderConfig
@@ -46,6 +54,14 @@ def world_to_ego_px(points, ego_x, ego_y, ego_heading, rc: RenderConfig):
 def _fill_rects(px_corners, rc: RenderConfig) -> np.ndarray:
     """Rasterise rectangles (N, 4, 2) given in output-pixel coordinates; soft edges via supersampling."""
     k = rc.supersample
+    if cv2 is None:
+        from PIL import Image, ImageDraw
+        image = Image.new("L", (rc.size * k, rc.size * k))
+        draw = ImageDraw.Draw(image)
+        for poly in np.round((np.asarray(px_corners) + 0.5) * k - 0.5).astype(np.int32):
+            draw.polygon([tuple(int(v) for v in point) for point in poly], fill=255)
+        arr = np.asarray(image, dtype=np.float64).reshape(rc.size, k, rc.size, k)
+        return np.floor(arr.mean(axis=(1, 3)) + 0.5).astype(np.uint8)
     canvas = np.zeros((rc.size * k, rc.size * k), np.uint8)
     if len(px_corners):
         # pixel centres sit at integer coordinates; shift by +0.5 so supersampled cells line up
@@ -58,6 +74,8 @@ class RoadMap:
     """Grayscale road raster for one location, sampled into the ego frame with a single affine warp."""
 
     def __init__(self, background_path: str, m_per_px: float, rc: RenderConfig):
+        if cv2 is None:
+            raise ImportError("OpenCV is required for recorded road maps; synthetic Pillow mode cannot read them")
         img = cv2.imread(background_path, cv2.IMREAD_GRAYSCALE)
         if img is None:
             raise FileNotFoundError(background_path)

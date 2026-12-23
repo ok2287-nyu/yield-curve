@@ -28,6 +28,7 @@ from roundabout_wm.controller.replay import collisions
 from roundabout_wm.kinematics import step_np
 from roundabout_wm.models.world_model import WorldModel, WMConfig
 from roundabout_wm.render import render_frame
+from roundabout_wm import render
 
 SCENES = {
     'following': (7., 0., [(14., 4.)]),
@@ -184,7 +185,8 @@ def main():
         choices=[('forecast',act) for act in ACC] if a.mode!='drive' else []
         if a.mode!='forecast': choices.append(('drive','scripted'))
         for mode,key in choices:
-            data=dict(schema=1,source='independent-synthetic',kind=mode,scene=name,encoder=a.encoder,dt=DT,seed=0,revision=revision)
+            data=dict(schema=1,source='independent-synthetic',kind=mode,scene=name,encoder=a.encoder,dt=DT,seed=0,revision=revision,
+                      rasterizer='opencv' if render.cv2 is not None else 'pillow-synthetic-fallback')
             data['action' if mode=='forecast' else 'referee']=key
             for recipe,(model,stats,step,sha) in models.items():
                 frames=forecast(model,stats,scene,key) if mode=='forecast' else drive(model,stats,scene)
