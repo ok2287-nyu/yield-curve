@@ -1,0 +1,61 @@
+{
+  "note": "Window numbers (indices into the validation split) only; no data. Front-collision outcomes are from the closed-loop MPC evaluation of the MAE-ViT anchor and v4 models, log replay, seed 0. Order: first the scenes where the lead-car action gain at 2 s (go plan) is measurable for all six anchor and v4 models and shows the leash clearly in every encoder; then scenes that suit the drive tab; then scenes with no leash visible and scenes where v4 crashes. Only 5 of the 14 scenes have a measurable lead car for the gain.",
+  "scenes": [
+    {
+      "window": 2582,
+      "label": "2582: clear leash in all 3 encoders · anchor: front crash, v4: none"
+    },
+    {
+      "window": 7056,
+      "label": "7056: clear leash in all 3 encoders · anchor: front crash, v4: none"
+    },
+    {
+      "window": 46,
+      "label": "46: leash in all anchors (ViT v4 not measurable) · anchor: front crash, v4: none"
+    },
+    {
+      "window": 3169,
+      "label": "3169: anchor: front crash, v4: none · no measurable lead car for the gain"
+    },
+    {
+      "window": 4997,
+      "label": "4997: anchor: front crash, v4: none · no measurable lead car for the gain"
+    },
+    {
+      "window": 6023,
+      "label": "6023: anchor: front crash, v4: none · no measurable lead car for the gain"
+    },
+    {
+      "window": 10198,
+      "label": "10198: anchor: front crash, v4: none · no measurable lead car for the gain"
+    },
+    {
+      "window": 141,
+      "label": "141: no front crash · no leash visible here (anchors already close to correct)"
+    },
+    {
+      "window": 91,
+      "label": "91: no front crash · no measurable lead car for the gain"
+    },
+    {
+      "window": 253,
+      "label": "253: no front crash · no measurable lead car for the gain"
+    },
+    {
+      "window": 446,
+      "label": "446: front crash in both models · no measurable lead car for the gain"
+    },
+    {
+      "window": 3969,
+      "label": "3969: front crash in both models · no measurable lead car for the gain"
+    },
+    {
+      "window": 723,
+      "label": "723: v4: front crash, anchor: none · all models above 1 here"
+    },
+    {
+      "window": 8925,
+      "label": "8925: v4: front crash, anchor: none · no measurable lead car for the gain"
+    }
+  ]
+}
