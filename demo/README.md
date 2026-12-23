@@ -61,7 +61,9 @@ Retrained models will not reproduce the same numbers bit for bit (GPU nondetermi
 
 ## Run
 ```bash
-python -m venv demo_env && demo_env/bin/pip install -r demo/requirements.txt     # tested versions, see the file
+python -m venv demo_env
+source demo_env/bin/activate
+python -m pip install -r demo/requirements.txt     # tested versions, see the file
 # 1. cache: the validation recordings are enough (about 1.5 GB, seconds)
 python scripts/build_cache.py --data_dir /path/to/rounD/data --out_dir ../demo_cache --recs 18 19 20
 python - <<'PY'   # split.json for the loader
@@ -90,6 +92,12 @@ and v4). Two things are built from that folder, and neither needs PyTorch, the r
 python demo/export_static.py     --cache ../demo_cache --data_dir /path/to/rounD/data --out ../space_assets   # about 1.5 h on a laptop CPU
 python demo/build_static_site.py --assets ../space_assets --out ../site --password_file ../demo_password.txt
 python -m http.server 8090 --directory ../site                                                                # try it locally
+```
+The static-site builder uses `cryptography`, included in `demo/requirements.txt`. For optional publishing to Hugging Face,
+install the Hub client in the activated environment and authenticate with your own account:
+```bash
+python -m pip install huggingface_hub
+hf auth login
 ```
 A free Hugging Face Space can host the folder as a *static* Space (`sdk: static`, the build writes the README with that header):
 ```python
