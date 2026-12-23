@@ -28,12 +28,31 @@ A learned world model of roundabout traffic (64x64 ego-centred bird's-eye frames
 changes the gap. The *v4* recipe (counterfactual invariance) fixes most of it.
 Everything shown is rendered from the rounD recordings (validation recordings 18-20) and must stay on this machine."""
 
-LEGEND = """**Models.** *v4* = the final recipe (counterfactual invariance: the car ahead keeps its place in the world when the
-ego acts differently). *anchor* = the same model without that fix; it shows the leash. *E1-mu-B* = the CNN v4 with its prior
-mean distilled from an oracle latent, which keeps cars longer at 4 s. Encoders: **MAE-ViT** = a ViT initialised by
-masked-autoencoder pretraining; **ViT** = the same ViT from scratch; **CNN** = the convolutional encoder.
-**Picture.** Red = road, green = other road users (as predicted; in *real log* as they really were), blue = the ego car.
-Plans: *brake* -3 m/s2, *coast* 0, *go* +1.5 m/s2, all along the logged route."""
+def _chip(color: str) -> str:
+    return (f'<span style="display:inline-block;width:11px;height:11px;border-radius:2px;background:{color};'
+            f'margin-right:5px;vertical-align:-1px"></span>')
+
+
+_COL = "flex:1 1 230px;min-width:200px"
+LEGEND_MODELS = (
+    '<div style="display:flex;flex-wrap:wrap;gap:8px 28px;font-size:13px;line-height:1.55;margin:2px 0 6px">'
+    f'<div style="{_COL}"><b>Training recipe</b><br>'
+    "<b>anchor</b>: trained normally; shows the leash<br>"
+    "<b>v4</b>: final recipe; the car ahead keeps its place in the world when the ego acts differently<br>"
+    "<b>E1-mu-B</b>: CNN v4 plus a long-horizon prior fix</div>"
+    f'<div style="{_COL}"><b>Encoder</b><br>'
+    "<b>MAE-ViT</b>: ViT pretrained by masked autoencoding<br>"
+    "<b>ViT</b>: the same ViT, from scratch<br>"
+    "<b>CNN</b>: convolutional encoder</div>"
+    "</div>")
+LEGEND_PICTURE = (
+    '<div style="display:flex;flex-wrap:wrap;gap:8px 28px;font-size:13px;line-height:1.55;margin:0 0 8px">'
+    f'<div style="{_COL}"><b>Picture</b><br>' + _chip("#8b1a1a") + "road &nbsp; " + _chip("#39e639")
+    + "other road users &nbsp; " + _chip("#4b1fff") + "the ego car<br>"
+    "<i>real log</i> shows the road users as they really were; the other columns show what the model imagines</div>"
+    f'<div style="{_COL}"><b>Ego plans</b> (along the logged route)<br>'
+    "brake: -3 m/s2 &nbsp; coast: 0 &nbsp; go: +1.5 m/s2</div>"
+    "</div>")
 
 ABOUT = """### How to read this demo
 * **The leash tab** imagines three ego plans from the same moment and reports the report's action-gain diagnostic for
@@ -65,15 +84,20 @@ def gif_html(data: bytes) -> str:
 def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
     with open(os.path.join(HERE, "scenes.json")) as f:
         scenes = [s["label"] for s in json.load(f)["scenes"]]
-    names = sorted(zoo.names, key=lambda n: "v4" not in n)             # the final recipe (v4) first in every list
-    defaults = [n for n in ("MAE-ViT v4", "CNN v4") if n in names] or names[:2]      # the final recipe of each encoder
+    def order(n: str):                                   # by encoder, then anchor before v4 (each pair reads as before / after)
+        enc = {"MAE-ViT": 0, "CNN": 1, "ViT": 2}.get(n.rsplit(" ", 1)[0], 3)
+        kind = {"anchor": 0, "v4": 1}.get(n.rsplit(" ", 1)[-1], 2)
+        return enc, kind
+
+    names = sorted(zoo.names, key=order)
+    defaults = [n for n in ("MAE-ViT anchor", "MAE-ViT v4", "CNN anchor", "CNN v4") if n in names] or names[:2]
 
     def run_leash(scene, chosen, seed, progress=gr.Progress()):
         w = parse_window(scene)
         if not chosen:
             raise gr.Error("Select at least one model.")
         results = []
-        for i, n in enumerate(chosen):
+        for i, n in enumerate(sorted(chosen, key=order)):
             progress((i + 0.2) / len(chosen), desc=f"imagining with {n}")
             results.append((n, core.leash_rollouts(zoo.sim(n), w, int(seed))))
         rows = []
@@ -82,8 +106,8 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             g = core.lead_gains(core.scene_gain(zoo, n, w))
             fmt = lambda k: f"{g[k]:+.2f}" if k in g else "n/a"
             b, o = ("brake", 2) in g, ("go", 2) in g
-            note = ("" if b and o else "no lead car measurable at 2 s in this scene" if not (b or o)
-                    else "the other plan is not measurable here (car moved < 2 px, left the view, or faded)")
+            note = ("" if b and o else "no lead car measurable at 2 s" if not (b or o)
+                    else ("go" if b else "brake") + " not measurable here")
             rows.append([n, fmt(("brake", 2)), fmt(("go", 2)), note])
         return gif_html(core.leash_gif(results)), rows, ""
 
@@ -102,9 +126,9 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                 scene = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)",
                                     scale=3)
                 seed = gr.Number(0, precision=0, label="Sample seed", scale=1)
-            chosen = gr.CheckboxGroup(names, value=defaults, label="Models (two or three fit on screen)")
-            gr.Markdown(LEGEND)
-            go = gr.Button("Imagine the three plans", variant="primary")
+            chosen = gr.CheckboxGroup(names, value=defaults, label="Models")
+            gr.HTML(LEGEND_MODELS + LEGEND_PICTURE)
+            go = gr.Button("Compare brake, coast and go", variant="primary")
             status = gr.Markdown(min_height=56)        # the progress bar lives here, above the animation
             view = gr.HTML()
             gr.Markdown("**Lead-car action gain for this scene** (the report's diagnostic, same code): how far the model "
@@ -120,7 +144,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                 scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
                 model2 = gr.Radio(names, value=("MAE-ViT v4" if "MAE-ViT v4" in names else names[0]), label="Planner's world model")
                 ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users")
-            gr.Markdown(LEGEND.split("**Picture.**")[0])
+            gr.HTML(LEGEND_MODELS)
             go2 = gr.Button("Drive 6 s (about 30 s the first time, instant after)", variant="primary")
             info = gr.Markdown(min_height=56)           # progress bar, then the outcome, above the video
             view2 = gr.HTML()

@@ -139,8 +139,16 @@ def _tile(frame, caption: str, scale: int, sub: str = "") -> Image.Image:
     return im
 
 
-def leash_gif(results: list[tuple[str, dict]], scale: int = 3) -> bytes:
-    """Rows = models; columns = the real log, then each plan. 10 real warm-up frames, then 20 imagined ones."""
+def _banner(text: str, width: int) -> np.ndarray:
+    im = Image.new("RGB", (width, 20), (44, 44, 62))
+    ImageDraw.Draw(im).text((6, 3), text, fill=(255, 255, 255), font=_font(13))
+    return np.asarray(im)
+
+
+def leash_gif(results: list[tuple[str, dict]], scale: int | None = None) -> bytes:
+    """Rows = models (one banner each); columns = the real log, then each plan. 10 real warm-up frames, then 20 imagined
+    ones. Four or more models use smaller tiles so the picture stays on one screen."""
+    scale = scale or (3 if len(results) <= 3 else 2)
     n_warm = len(results[0][1]["warm"])
     frames = []
     for t in range(n_warm + STEPS):
@@ -148,11 +156,12 @@ def leash_gif(results: list[tuple[str, dict]], scale: int = 3) -> bytes:
         for name, res in results:
             k = t - n_warm
             sub = "real warm-up" if k < 0 else f"+{(k + 1) * 0.2:.1f} s"
-            tiles = [_tile(res["warm"][t] if k < 0 else res["truth"][k], f"{name} | real log", scale, sub)]
+            tiles = [_tile(res["warm"][t] if k < 0 else res["truth"][k], "real log", scale, sub)]
             for label, _ in PLANS:
                 fr = res["warm"][t] if k < 0 else res["plans"][label]["frames"][k]
-                tiles.append(_tile(fr, f"{name} | {label}", scale, sub))
-            rows.append(np.concatenate([np.asarray(x) for x in tiles], 1))
+                tiles.append(_tile(fr, label, scale, sub))
+            strip = np.concatenate([np.asarray(x) for x in tiles], 1)
+            rows.append(np.concatenate([_banner(name, strip.shape[1]), strip], 0))
         frames.append(Image.fromarray(np.concatenate(rows, 0)))
     dur = [200] * len(frames)
     dur[0], dur[n_warm - 1], dur[-1] = 600, 500, 1500
