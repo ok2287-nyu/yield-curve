@@ -10,6 +10,14 @@ Planners inside a leashed model crash 3–4× as often. A counterfactual trainin
 4–5×, reproduced across three encoders. What remains comes from the planner and from cars the model fails
 to imagine.
 
+![Human, our controller, and four imagined futures for the same roundabout entry](docs/controller_drive.gif)
+
+*One 6 s validation drive with reactive traffic. Left: the human (blue-grey, on the entry arm) waits at the yield line. Middle: our v4
+controller (orange) enters from the same moment, and the cars that turn magenta had to brake for it. Right: four futures
+the model imagines (green), with the real cars outlined in yellow. There is no crash, but it is a cut-in, a failure v4 does
+not fix. One example, not evidence; the statistics are in the [report](report/Yield_Curve_Report.pdf). Rendered from
+[rounD](https://levelxdata.com/round-dataset/) for illustration (Krajewski et al., ITSC 2020).*
+
 ## The model
 
 ```mermaid
@@ -100,7 +108,7 @@ docs/            decisions, training protocol, experiment notes
 
 ## Data licence
 
-rounD is licensed for non-commercial research and **may not be redistributed**. This repository includes a small rounD-derived illustration in the report; it does not contain the underlying recordings, caches, videos or checkpoints. Confirm the dataset terms for any use or redistribution of derived material. Request your own access from
+rounD is licensed for non-commercial research and **may not be redistributed**. This repository includes two small rounD-derived illustrations, one figure in the report and one 6 s animation in this README; it does not contain the underlying recordings, caches, other videos or checkpoints. Confirm the dataset terms for any use or redistribution of derived material. Request your own access from
 [levelXdata](https://levelxdata.com/round-dataset/) to run it.
 
 ## References
