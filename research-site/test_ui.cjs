@@ -22,4 +22,18 @@ const evaluate=s=>vm.runInContext(s,context);
  assert.throws(()=>evaluate("validateTrace({},'forecast','following','cnn','go','scripted')"),/metadata mismatch/);
  assert.equal(ids['gain-chart'].children.length,3);assert.equal(ids['crash-chart'].children.length,3);
  console.log('PASS: scenario controls, kinematics, timeline, unavailable run states, trace rejection and charts');
+ const offline=path.join(__dirname,'runs','offline.js');
+ if(fs.existsSync(offline)&&fs.existsSync(path.join(__dirname,'runs','following','vit','forecast-go.json'))&&fs.existsSync(path.join(__dirname,'runs','following','vit','drive-scripted.json'))){
+   context.location={protocol:'file:'};
+   context.document.head={append(script){vm.runInContext(fs.readFileSync(offline,'utf8'),context);script.onload()}};
+   context.Image=class{constructor(){this.width=this.height=64}set src(value){this.value=value;queueMicrotask(()=>this.onload())}};
+   ids.scenarios.children[0].events.click();mode[1].events.click();action[2].events.click();
+   await evaluate('loadTrace()');
+   assert.equal(ids.play.disabled,false);assert.equal(ids.availability.textContent,'Precomputed model runs');
+   const forecast=JSON.parse(fs.readFileSync(path.join(__dirname,'runs','following','vit','forecast-go.json')));assert.ok(ids['view-note'].textContent.includes(`anchor step ${forecast.anchor.step}, v4 step ${forecast.v4.step}`));
+   ids.timeline.value=10;ids.timeline.events.input({target:ids.timeline});assert.match(ids['left-metric'].textContent,/Forecast occupancy/);
+   mode[2].events.click();await evaluate('loadTrace()');
+   const drive=JSON.parse(fs.readFileSync(path.join(__dirname,'runs','following','vit','drive-scripted.json')));for(const [side,recipe] of [['left','anchor'],['right','v4']]){const frames=drive[recipe].frames,last=frames.at(-1),time=((frames.length-1)*.2).toFixed(1);assert.equal(ids[side+'-summary'].textContent,last.collision?`Episode: ${last.collision} collision at ${time} s`:`Episode: no collision through ${time} s`);}
+   console.log('PASS: offline genuine forecast and MPC traces, metadata, scrub and outcomes');
+ }
 })().catch(e=>{console.error(e);process.exitCode=1});
