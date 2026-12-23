@@ -6,8 +6,8 @@ Team: Ojaswi Kaushik, Vaibhav Chaudhari, Gaurav Kumar.
 
 **Short answer: mostly no, and we can say why.** A model trained only on logs learns that our car drags
 the car ahead along with it, because in human driving both accelerate together. We call this the *leash*.
-Planners inside a leashed model crash 3–4× as often. A counterfactual training objective cuts those crashes
-4–5×, reproduced across three encoders. What remains comes from the planner and from cars the model fails
+Planners inside a leashed model crash about 4× as often (3.4–5.5× across encoders and referees). A counterfactual
+training objective cuts those crashes about fourfold, reproduced across three encoders. What remains comes from the planner and from cars the model fails
 to imagine.
 
 ## The model
@@ -68,7 +68,7 @@ The matched validation evaluations show a large collision reduction within each 
 - **Negative results:** we did not observe a clear MAE pretraining benefit (not a controlled comparison); training on the model's own rollouts gave the best
   forecasts and the worst leash.
 
-The full write-up is in the [course report (PDF)](report/Yield_Curve_Report.pdf), with [LaTeX source](report/Yield_Curve_Report.tex) a [detailed results supplement](report/results_supplement.md), and [scratch-ViT results](docs/scratch_vit_results.md). The report distinguishes validation from test results and documents protocols and limitations.
+The full write-up is in the [course report (PDF)](report/Yield_Curve_Report.pdf), with [LaTeX source](report/Yield_Curve_Report.tex), a [detailed results supplement](report/results_supplement.md), and [scratch-ViT results](docs/scratch_vit_results.md). The report distinguishes validation from test results and documents protocols and limitations.
 
 ## Demo
 An interactive demo of the models (the leash comparison and the closed-loop drives, for 14 validation scenes and 7 models):
@@ -89,12 +89,17 @@ python scripts/action_gain.py ...     # the leash measurement
 python scripts/yield_line_eval.py ... # entries, gaps, cut-ins at the yield line
 ```
 
+The team ran everything with Python 3.9 and torch 2.8 ([`docs/team_setup.md`](docs/team_setup.md)). With a newer torch (checked
+with 2.16) the test suite gives 241 passed, 1 skipped and 1 failed: the seeded, stochastic
+`tests/test_diffusion_prior.py::test_learns_two_correlated_modes_a_gaussian_cannot`, which covers a side experiment (the diffusion
+prior), not the main results.
+
 `scripts/hpc/` contains Slurm scripts for many experiments. See the results documents for run settings and known provenance gaps.
 Setup details, conventions and the team workflow: [`docs/team_setup.md`](docs/team_setup.md).
 
 **Where things are.** Everything is on `main`: the code, the report (`report/`), the numbers-only results
-(`docs/*_results.md`, `report/results_supplement.md`) and the local Gradio demo ([`demo/README.md`](demo/README.md)),
-which needs your own rounD copy and the checkpoints.
+(`docs/*_results.md`, `report/results_supplement.md`) and the demo (see **Demo** above; the live Gradio version in [`demo/README.md`](demo/README.md) needs your own rounD copy and
+the checkpoints).
 
 ## Layout
 
@@ -102,7 +107,9 @@ which needs your own rounD copy and the checkpoints.
 roundabout_wm/   data pipeline, renderer, world model, encoders, controllers (planner, policy, costs), yield-line metrics
 scripts/         training, evaluation, diagnostics; scripts/hpc/ = Slurm jobs
 tests/           conventions, model contracts (no future leakage), controllers, metrics
-docs/            decisions, training protocol, experiment notes
+docs/            decisions, training protocol, experiment notes and the numbers-only results documents
+report/          the report (PDF, LaTeX source and figure) and its results supplement
+demo/            the interactive demo: live Gradio app, pre-rendered version and the builder of the shareable page
 ```
 
 ## Data licence
