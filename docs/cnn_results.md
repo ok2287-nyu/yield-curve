@@ -119,8 +119,7 @@ Progress and lag from log replay. Rows for coast and the policies are reconstruc
 Counts for coast, go, warp and the no-uncertainty policy are reconstructed from the logged rates
 (1 window ≈ 0.46 %); `runs/final_eval/test_{replay,react}*.csv` are the authority.
 
-**Statistics.** Two-sided Fisher's exact test on the counts, windows treated as independent (the same test as the
-README rows): planner anchor vs v4 31 vs 8 (p = 0.0002 replay), 31 vs 9 (p = 0.0004 reactive); policy anchor vs v4
+**Statistics.** Two-sided Fisher's exact test on the unpaired counts, windows treated as independent: planner anchor vs v4 31 vs 8 (p = 0.0002 replay), 31 vs 9 (p = 0.0004 reactive); policy anchor vs v4
 23 vs 7 (p = 0.004), 21 vs 6 (p = 0.005). A paired exact McNemar test from the per-window CSVs has not been computed
 for the CNN rows yet.
 
