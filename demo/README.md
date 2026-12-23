@@ -30,7 +30,10 @@ python demo/app.py        --cache ../demo_cache --data_dir /path/to/rounD/data  
 A checkpoint needs only the keys `model`, `wm_cfg`, `stats` and `step`.
 
 ## Notes
-* `scenes.json` holds window numbers only. The labels come from the closed-loop evaluation of the MAE-ViT anchor and v4
+* `scenes.json` holds window numbers only, ordered by how clearly the leash shows in all three encoders (lead-car gain at
+  2 s, go plan, measured once for the six anchor and v4 models; only 5 of the 14 scenes have a measurable lead car), then by
+  drive-tab contrast, then the scenes where nothing shows or v4 crashes. The first scenes are favourable by construction.
+   The labels come from the closed-loop evaluation of the MAE-ViT anchor and v4
   models (replay, seed 0). Labels are about front collisions only; they include scenes where v4 also crashes. One scene is not evidence.
 * Planning costs about 1 s per decision on a laptop CPU, so a drive takes about 30 s the first time (then it is cached).
 * The gain in the table is the benchmark's own code (`scripts/action_gain.py`) on one window; a single scene is noisy and the gain is undefined when no lead car is measurable.
