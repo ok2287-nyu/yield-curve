@@ -70,6 +70,13 @@ The matched validation evaluations show a large collision reduction within each 
 
 The full write-up is in the [course report (PDF)](report/Yield_Curve_Report.pdf), with [LaTeX source](report/Yield_Curve_Report.tex) a [detailed results supplement](report/results_supplement.md), and [scratch-ViT results](docs/scratch_vit_results.md). The report distinguishes validation from test results and documents protocols and limitations.
 
+## Demo
+An interactive demo of the models (the leash comparison and the closed-loop drives, for 14 validation scenes and 7 models):
+**https://gk2839-yield-curve-demo.static.hf.space/**, password: `dzohhwwlwHPplL8s`.
+It is pre-rendered, so it needs no data or models. Its images are rendered from the rounD recordings (rounD (c) fka, used
+under its licence): for use within the course only, please do not redistribute. The live version, which can run any scene but
+needs your own rounD copy and the checkpoints, and the code that builds the page are in [`demo/`](demo/README.md).
+
 ## Running it
 
 ```bash
