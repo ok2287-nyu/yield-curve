@@ -149,11 +149,14 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             go.click(run_leash, [scene, chosen, seed], [view, table, status, foot], show_progress_on=[status])
         with gr.Tab("Closed-loop drive"):
             with gr.Row():
-                scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
-                model2 = gr.Radio(names, value=("MAE-ViT v4" if "MAE-ViT v4" in names else names[0]), label="Planner's world model")
-                ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users")
+                scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)",
+                                     scale=3)
+                ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users", scale=1)
+            model2 = gr.Radio(names, value=("MAE-ViT v4" if "MAE-ViT v4" in names else names[0]),
+                              label="Planner's world model")
             gr.HTML(LEGEND_MODELS)
-            go2 = gr.Button("Drive 6 s (about 30 s the first time, instant after)", variant="primary")
+            go2 = gr.Button("Drive 6 s", variant="primary")
+            gr.Markdown("<small>The first run of a scene takes about 30 s; repeating it is instant.</small>")
             info = gr.Markdown(min_height=56)           # progress bar, then the outcome, above the video
             view2 = gr.HTML()
             go2.click(run_drive, [scene2, model2, ref], [view2, info], show_progress_on=[info])
