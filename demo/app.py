@@ -93,7 +93,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
         with gr.Tab("The leash"):
             with gr.Row():
                 scene = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
-                chosen = gr.CheckboxGroup(names, value=defaults, label="Models")
+                chosen = gr.CheckboxGroup(names, value=defaults, label="Models (two or three fit on screen)")
                 seed = gr.Number(0, precision=0, label="Sample seed")
             go = gr.Button("Imagine the three plans", variant="primary")
             status = gr.Markdown(min_height=70)        # the progress bar lives here, above the animation

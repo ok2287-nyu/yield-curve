@@ -36,6 +36,18 @@ A checkpoint needs only the keys `model`, `wm_cfg`, `stats` and `step`.
 * The gain in the table is the benchmark's own code (`scripts/action_gain.py`) on one window; a single scene is noisy and the gain is undefined when no lead car is measurable.
 
 ## Validation
-The per-scene gain uses the benchmark's code (`scripts/action_gain.py`, `plan_rank.score_window`). Run over the benchmark's
-300 validation windows (seed 0) on a laptop CPU, the lead-car median gain at 2 s is: anchor 0.47 (brake) and 0.33 (go);
-v4 0.91 and 0.76. The report has 0.43 / 0.35 and 0.92 / 0.75; the small differences are a different machine and sampling.
+The per-scene gain uses the benchmark's code (`scripts/action_gain.py`, `plan_rank.score_window`). Over the benchmark's
+300 validation windows (seed 0), laptop CPU, the lead-car median gain at 2 s (brake / go) is below, next to the report's
+numbers (the CNN go gain varies slightly between documented runs):
+
+| Model | Demo | Report |
+|---|---|---|
+| MAE-ViT anchor | 0.47 / 0.33 | 0.43 / 0.35 |
+| MAE-ViT v4 | 0.91 / 0.76 | 0.92 / 0.75 |
+| CNN anchor | 0.56 / 0.39 | 0.61 / 0.34 |
+| CNN v4 | 0.92 / 0.71 | 0.92 / 0.65-0.69 |
+| ViT anchor | 0.49 / 0.37 | 0.51 / 0.37 |
+| ViT v4 | 0.94 / 0.78 | 0.96 / 0.76 |
+
+Small differences are a different machine and case sets. The CNN E1-mu-B model (long-horizon prior fix) is included
+without a benchmark row: the report evaluates it on 4 s retention, not on this gain.

@@ -1,8 +1,9 @@
 [
-  {"name": "MAE-ViT anchor", "ckpt": "../../vit_mae_sto_anchor/last.pt"},
-  {"name": "MAE-ViT v4",     "ckpt": "../../vit_mae_v4/last.pt"},
-  {"name": "CNN anchor",     "ckpt": "../../ab_anchor/last.pt"},
-  {"name": "CNN v4",         "ckpt": "../../ab_inv4_01/last.pt"},
-  {"name": "ViT anchor",     "ckpt": "../../vit_sto_wandb_s0/best.pt"},
-  {"name": "ViT v4",         "ckpt": "../../vit_sto_inv4_wandb_s0/best.pt"}
+  {"name": "MAE-ViT v4",     "ckpt": "../../demo_models/mae_v4_demo.pt"},
+  {"name": "MAE-ViT anchor", "ckpt": "../../demo_models/mae_anchor_demo.pt"},
+  {"name": "CNN v4",         "ckpt": "../../demo_models/ab_inv4_01_demo.pt"},
+  {"name": "CNN anchor",     "ckpt": "../../demo_models/ab_anchor_demo.pt"},
+  {"name": "CNN E1-mu-B (long-horizon prior fix)", "ckpt": "../../demo_models/e1mu_B_demo.pt"},
+  {"name": "ViT v4",         "ckpt": "../../demo_models/vit_v4_demo.pt"},
+  {"name": "ViT anchor",     "ckpt": "../../demo_models/vit_anchor_demo.pt"}
 ]
