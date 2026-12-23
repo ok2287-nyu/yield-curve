@@ -204,7 +204,13 @@ MAE-ViT & .43 $\to$ .92 & .35 $\to$ .75\\
 \bottomrule
 \end{tabular}
 \end{table}
-Table~\ref{tab:gain} shows the main diagnostic result: for all encoders, v4 increases gain under both braking and acceleration. The largest issue in the anchor is the acceleration response: approximately two-thirds of the expected relative displacement is missing. This decreases substantially with invariance. Stationary-target braking gain was already high (CNN .95 to .96; ViT .915 to .940). The objective particularly helps the difficult moving-lead case.
+\begin{figure}[t]
+\centering
+\IfFileExists{figs/leash_zoom_w2571.png}{\includegraphics[width=\columnwidth]{figs/leash_zoom_w2571.png}}{\fbox{\parbox{.9\columnwidth}{\centering\small figure file figs/leash\_zoom\_w2571.png missing}}}
+\caption{How action gain is read, in the validation window at the CNN anchor's median lead-car gain under ``go'' (.34 over 81 eligible cases; v4 .76 on the same window). Columns: +0.0, +0.8, +1.6 and +2.0\,s. Top row: the logged road users seen from where the ego would be under ``go'', with nobody reacting. Middle row: anchor; bottom row: v4, each the mean prediction (green; ego blue, road red) of each model, cropped around the ego and lead and enlarged. The yellow outline marks where the lead is if it does not react (gain 1); the magenta outline marks where it would be if it moved with the ego (gain 0). By 2\,s the anchor's lead straddles the magenta outline and v4's sits within the yellow one. In a single window the difference is a few pixels; Table~\ref{tab:gain} gives the effect over all cases. Frames are rendered from rounD trajectories [1] for illustration.}
+\label{fig:leash}
+\end{figure}
+Table~\ref{tab:gain} shows the main diagnostic result (Figure~\ref{fig:leash} illustrates the measurement): for all encoders, v4 increases gain under both braking and acceleration. The largest issue in the anchor is the acceleration response: approximately two-thirds of the expected relative displacement is missing. This decreases substantially with invariance. Stationary-target braking gain was already high (CNN .95 to .96; ViT .915 to .940). The objective particularly helps the difficult moving-lead case.
 
 The scratch ViT open-loop variant exhibits gain of only .03 during braking and .11 during acceleration despite relatively good MSE. Increased reliance on open-loop training is therefore not sufficient to learn the required geometry. In the paired ViT analysis there were 69 common eligible braking cases and 72 acceleration cases. MAE lead-brake gain IQR narrows from [-.11,.93] to [.84,1.05]. Follower gain need not be one because a follower may actually react.
 
