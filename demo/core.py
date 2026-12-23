@@ -193,16 +193,24 @@ def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress
         split = json.load(f)["val"]
     env = ReplayEnv(zoo.cache, zoo.data_dir, split, cfg, stats, horizon=30, reactive=(referee == "reactive"))
     pol = ModelPlanner(model, stats, cfg, name=f"mpc:{name}")
-    if progress:
-        progress(0.05, desc="planning and driving (about 1 s per decision)")
+    if progress is not None:
+        progress(0.03, desc="planning and driving (about 1 s per decision)")
+        act, done = pol.act, [0]
+
+        def act_with_progress(e, obs):                      # one planner decision per 0.2 s step: report each
+            done[0] += 1
+            progress(0.03 + 0.57 * min(done[0] / env.horizon, 1.0),
+                     desc=f"planning and driving: step {done[0]} of {env.horizon}")
+            return act(e, obs)
+        pol.act = act_with_progress
     steps = dv.run_recorded(env, pol, int(window))
     m = env.metrics()
-    if progress:
-        progress(0.6, desc="imagining the model's view")
+    if progress is not None:
+        progress(0.62, desc="imagining the model's view")
     imag, anchor_of = dv.imagination(model, stats, cfg, env, steps, 10, 4, 0)
     bg, bg_m = _background(zoo.data_dir, env.rec_id, cfg)
-    if progress:
-        progress(0.75, desc="drawing the frames")
+    if progress is not None:
+        progress(0.78, desc="drawing the frames")
     import matplotlib
     with matplotlib.rc_context({"axes.facecolor": "#666666"}):       # outside the map image: grey, not white
         frames = dv.frames_for_episode(env, steps, imag, anchor_of, f"MPC: {name}", bg, bg_m, cfg, "samples",
