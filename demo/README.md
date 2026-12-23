@@ -7,11 +7,19 @@ A Gradio app that runs the trained world models on validation scenes of the roun
 * **Closed-loop drive:** the model-predictive controller driving 6 s among the logged road users (log replay or reactive),
   shown as the three-panel video of the presentation, with the collision outcome.
 
-## Licence: this demo is local only
-Every frame is rendered from rounD. The licence forbids sharing the data or anything derived from it, so:
-run the app only on a machine that holds your own copy of rounD; it binds to `127.0.0.1`, never creates a share link and
-keeps analytics off; do not host it on a public Space; do not commit checkpoints, caches, GIFs or videos (`.gitignore`
-already excludes them).
+## Data licence and attribution
+Every frame is rendered from the rounD dataset, **(c) fka**, used under the rounD licence: free for non-commercial research
+and teaching; the dataset and modified versions may not be distributed (abstract derivatives such as trained models may);
+all other rights are reserved by fka; any work using it must reference it. The course instructor has agreed that the demo
+can be shared within the course. So:
+* the page footer and a strip on every animation carry the attribution;
+* run it on a machine that holds a licensed copy of rounD; it binds to `127.0.0.1`, never creates a share link and keeps
+  analytics off; do not host it publicly;
+* do not commit checkpoints, caches, GIFs or videos (`.gitignore` already excludes them); share recordings only within
+  the course.
+
+Citation: R. Krajewski, T. Moers, J. Bock, L. Vater, L. Eckstein, *The rounD Dataset: A Drone Dataset of Road User
+Trajectories at Roundabouts in Germany*, IEEE ITSC 2020. https://www.levelxdata.com/round-dataset
 
 ## Run
 ```bash

@@ -26,6 +26,8 @@ from roundabout_wm.controller.planner import ModelPlanner
 from roundabout_wm.controller.replay import ReplayEnv
 from roundabout_wm.sim import ImaginedDrive, to_rgb
 
+ATTRIBUTION = "rounD dataset \u00a9 fka \u00b7 non-commercial, course use only \u00b7 levelxdata.com/round-dataset"
+RENDER_VERSION = "2"        # part of the drive cache key: bump it whenever the drawing changes
 PLANS = (("brake -3 m/s2", -3.0), ("coast 0", 0.0), ("go +1.5 m/s2", 1.5))
 STEPS = 20           # 4 s: the horizon the models are trained for
 
@@ -139,6 +141,13 @@ def _tile(frame, caption: str, scale: int, sub: str = "") -> Image.Image:
     return im
 
 
+def _footer(width: int) -> np.ndarray:
+    """A thin strip carrying the dataset attribution, so a screenshot or a recording of any animation has it too."""
+    im = Image.new("RGB", (width, 18), (30, 30, 30))
+    ImageDraw.Draw(im).text((6, 3), ATTRIBUTION, fill=(190, 190, 190), font=_font(11))
+    return np.asarray(im)
+
+
 def _banner(text: str, width: int) -> np.ndarray:
     im = Image.new("RGB", (width, 20), (44, 44, 62))
     ImageDraw.Draw(im).text((6, 3), text, fill=(255, 255, 255), font=_font(13))
@@ -162,7 +171,8 @@ def leash_gif(results: list[tuple[str, dict]], scale: int | None = None) -> byte
                 tiles.append(_tile(fr, label, scale, sub))
             strip = np.concatenate([np.asarray(x) for x in tiles], 1)
             rows.append(np.concatenate([_banner(name, strip.shape[1]), strip], 0))
-        frames.append(Image.fromarray(np.concatenate(rows, 0)))
+        body = np.concatenate(rows, 0)
+        frames.append(Image.fromarray(np.concatenate([body, _footer(body.shape[1])], 0)))
     dur = [200] * len(frames)
     dur[0], dur[n_warm - 1], dur[-1] = 600, 500, 1500
     buf = io.BytesIO()
@@ -183,7 +193,7 @@ def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress
     presentation. Results are cached on disk, so a repeated request is instant. -> (gif path, metrics)."""
     import drive_video as dv
     os.makedirs(out_dir, exist_ok=True)
-    stem = os.path.join(out_dir, f"drive_{slug(name)}_{zoo.ckpt_stamp(name)}_w{window}_{referee}")
+    stem = os.path.join(out_dir, f"drive_{slug(name)}_{zoo.ckpt_stamp(name)}_w{window}_{referee}_v{RENDER_VERSION}")
     if os.path.exists(stem + ".gif") and os.path.exists(stem + ".json"):
         with open(stem + ".json") as f:
             return stem + ".gif", json.load(f)
@@ -215,7 +225,10 @@ def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress
     with matplotlib.rc_context({"axes.facecolor": "#666666"}):       # outside the map image: grey, not white
         frames = dv.frames_for_episode(env, steps, imag, anchor_of, f"MPC: {name}", bg, bg_m, cfg, "samples",
                                        f"   ({'reactive' if referee == 'reactive' else 'log replay'})")
-    ims = [Image.fromarray(f).resize((f.shape[1] * 2 // 3, f.shape[0] * 2 // 3)) for f in frames]
+    ims = []
+    for f in frames:
+        small = np.asarray(Image.fromarray(f).resize((f.shape[1] * 2 // 3, f.shape[0] * 2 // 3)))
+        ims.append(Image.fromarray(np.concatenate([small, _footer(small.shape[1])], 0)))
     dur = [250] * len(ims)
     dur[0], dur[-1] = 800, 2500
     ims[0].save(stem + ".gif", save_all=True, append_images=ims[1:], duration=dur, loop=0)

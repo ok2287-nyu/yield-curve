@@ -55,6 +55,16 @@ LEGEND_PICTURE = (
     "brake: -3 m/s2 &nbsp; coast: 0 &nbsp; go: +1.5 m/s2</div>"
     "</div>")
 
+ATTRIBUTION_HTML = (
+    '<div style="margin-top:18px;padding-top:10px;border-top:1px solid rgba(128,128,128,.35);font-size:12px;'
+    'line-height:1.5;opacity:.8">'
+    "<b>rounD dataset \u00a9 fka.</b> Every image in this demo is rendered from the rounD recordings, used under the "
+    "rounD licence for non-commercial research and teaching. Shown here for use within the course only; please do not "
+    "redistribute. Krajewski, Moers, Bock, Vater and Eckstein, <i>The rounD Dataset: A Drone Dataset of Road User "
+    "Trajectories at Roundabouts in Germany</i>, IEEE ITSC 2020. "
+    '<a href="https://www.levelxdata.com/round-dataset" target="_blank" rel="noopener">levelxdata.com/round-dataset</a>'
+    "</div>")
+
 ABOUT = """### How to read this demo
 * **The leash tab** imagines three ego plans from the same moment and reports the report's action-gain diagnostic for
   the lead car of this one scene: **1 = correct, 0 = the car moves with the ego, negative = it moves the wrong way.**
@@ -164,6 +174,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             gr.Markdown(ABOUT)
             gr.Markdown("**Models loaded:** " + ", ".join(names) + (
                 f".  \n*Not loaded (checkpoint file not found): {', '.join(zoo.missing)}.*" if zoo.missing else "."))
+        gr.HTML(ATTRIBUTION_HTML)
     demo.queue(default_concurrency_limit=1)
     return demo
 
