@@ -59,10 +59,13 @@ def leash_phase(zoo: core.Zoo, scenes: list[dict], out: str):
     json.dump(gains, open(gpath, "w"), indent=0)
 
 
-def drive_phase(zoo: core.Zoo, scenes: list[dict], out: str, cache_dir: str, reactive_models: set[str]):
+def drive_phase(zoo: core.Zoo, scenes: list[dict], out: str, cache_dir: str, reactive_models: set[str],
+                reverse: bool = False):
     os.makedirs(os.path.join(out, "drive"), exist_ok=True)
     jobs = [(sc["window"], name, ref) for sc in scenes for name in zoo.names
             for ref in (["replay"] + (["reactive"] if name in reactive_models else []))]
+    if reverse:                      # a second worker can start from the other end; each skips what is done
+        jobs = jobs[::-1]
     for i, (w, name, ref) in enumerate(jobs, 1):
         dst = os.path.join(out, "drive", f"{slug(name)}_w{w}_{ref}")
         if os.path.exists(dst + ".gif") and os.path.exists(dst + ".json"):
@@ -83,6 +86,7 @@ def main():
     p.add_argument("--phase", choices=("leash", "drive", "all"), default="all")
     p.add_argument("--reactive_models", nargs="*", default=list(DEFAULT_REACTIVE))
     p.add_argument("--limit", type=int, default=None, help="only the first N scenes (testing)")
+    p.add_argument("--reverse", action="store_true", help="drive phase from the last job to the first (second worker)")
     a = p.parse_args()
     zoo = core.Zoo(a.models, a.cache, a.data_dir)
     if zoo.missing:
@@ -93,7 +97,7 @@ def main():
     if a.phase in ("leash", "all"):
         leash_phase(zoo, scenes, a.out)
     if a.phase in ("drive", "all"):
-        drive_phase(zoo, scenes, a.out, cache_dir, set(a.reactive_models))
+        drive_phase(zoo, scenes, a.out, cache_dir, set(a.reactive_models), a.reverse)
     commit = subprocess.run(["git", "-C", os.path.dirname(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     manifest = {"scenes": scenes, "models": zoo.names, "scales": list(SCALES), "code_commit": commit,
                 "checkpoints": {n: {"file": os.path.basename(zoo.entries[n]), "stamp": zoo.ckpt_stamp(n)} for n in zoo.names}}

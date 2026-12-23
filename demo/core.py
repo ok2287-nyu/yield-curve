@@ -47,7 +47,7 @@ class Zoo:
         for e in entries:
             path = os.path.normpath(os.path.join(base, e["ckpt"]))
             (self.entries.__setitem__(e["name"], path) if os.path.exists(path) else self.missing.append(e["name"]))
-        torch.set_num_threads(max(1, min(8, os.cpu_count() or 1)))
+        torch.set_num_threads(int(os.environ.get("DEMO_THREADS", max(1, min(8, os.cpu_count() or 1)))))
 
     @property
     def names(self) -> list[str]:

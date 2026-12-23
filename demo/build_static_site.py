@@ -36,8 +36,8 @@ SCALES = (3, 2)
 
 README = """---
 title: Yield Curve demo
-colorFrom: orange
-colorTo: red
+colorFrom: red
+colorTo: yellow
 sdk: static
 app_file: index.html
 pinned: false
