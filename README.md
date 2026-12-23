@@ -70,6 +70,13 @@ The matched validation evaluations show a large collision reduction within each 
 
 The full write-up is in the [course report (PDF)](report/Yield_Curve_Report.pdf), with [LaTeX source](report/Yield_Curve_Report.tex) a [detailed results supplement](report/results_supplement.md), and [scratch-ViT results](docs/scratch_vit_results.md). The report distinguishes validation from test results and documents protocols and limitations.
 
+## Interactive demos
+
+- **[Interactive research website](https://lucent-squirrel-2fa873.netlify.app/)** — compare the scratch ViT anchor and v4 models on four independently synthetic scenarios. Includes action-conditioned forecasts, closed-loop MPC replays, speed curves, and failure cases. The hosted release uses precomputed model traces, not live inference; public access depends on the hosting visibility setting. [Public demo README and reproduction instructions](research-site/README.md).
+- **[Local Gradio course demo](demo/README.md)** — run the trained models on licensed rounD validation scenes, with the benchmark action-gain diagnostic and replay/reactive MPC. This is deliberately not a publicly hosted demo; it requires your own licensed data and private checkpoints.
+
+The synthetic comparison is illustrative and should not be interpreted as a rounD evaluation or a safety guarantee.
+
 ## Running it
 
 ```bash

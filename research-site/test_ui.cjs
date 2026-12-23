@@ -9,6 +9,7 @@ vm.runInContext(fs.readFileSync(path.join(__dirname,'app.js'),'utf8'),context);
 const evaluate=s=>vm.runInContext(s,context);
 (async()=>{
  assert.equal(ids.scenarios.children.length,4);
+ mode[0].events.click();
  assert.equal(ids['left-metric'].textContent,'Along-route center gap: 14.0 m');
  ids.timeline.value=10; ids.timeline.events.input({target:ids.timeline});
  assert.equal(ids['left-metric'].textContent,'Along-route center gap: 8.0 m');
@@ -34,6 +35,7 @@ const evaluate=s=>vm.runInContext(s,context);
    ids.timeline.value=10;ids.timeline.events.input({target:ids.timeline});assert.match(ids['left-metric'].textContent,/Forecast occupancy/);
    mode[2].events.click();await evaluate('loadTrace()');
    const drive=JSON.parse(fs.readFileSync(path.join(__dirname,'runs','following','vit','drive-scripted.json')));for(const [side,recipe] of [['left','anchor'],['right','v4']]){const frames=drive[recipe].frames,last=frames.at(-1),time=((frames.length-1)*.2).toFixed(1);assert.equal(ids[side+'-summary'].textContent,last.collision?`Episode: ${last.collision} collision at ${time} s`:`Episode: no collision through ${time} s`);}
-   console.log('PASS: offline genuine forecast and MPC traces, metadata, scrub and outcomes');
+   assert.equal(ids['speed-section'].hidden,false);assert.match(ids['speed-caption'].textContent,/Lines end/);await evaluate('renderResults()');assert.match(ids['result-count'].textContent,/MPC comparisons/);
+   console.log('PASS: offline genuine forecast and MPC traces, metadata, scrub, outcomes and speed chart');
  }
 })().catch(e=>{console.error(e);process.exitCode=1});

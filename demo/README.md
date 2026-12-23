@@ -1,5 +1,7 @@
 # Local demo
 
+> **Looking for the public interactive website?** See [the synthetic research demo](../research-site/README.md). Unlike this course-only Gradio app, the public website uses independently synthetic scenes and precomputed trained-model outputs, not rounD-derived replay assets.
+
 A Gradio app that runs the trained world models on validation scenes of the rounD roundabout.
 
 * **The leash:** the same real 2 s of context, then three ego plans (brake, coast, go) imagined for 4 s, for any set of
