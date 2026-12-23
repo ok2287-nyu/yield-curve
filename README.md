@@ -85,6 +85,11 @@ python scripts/yield_line_eval.py ... # entries, gaps, cut-ins at the yield line
 `scripts/hpc/` holds the Slurm jobs that produced every number above (NYU HPC, A100).
 Setup details, conventions and the team workflow: [`docs/team_setup.md`](docs/team_setup.md).
 
+**Branches.** `main` holds the code, the report (`report/`) and the numbers-only results (`docs/*_results.md`,
+`report/results_supplement.md`). The local Gradio demo (the leash side by side, and closed-loop drives) is on the
+[`demo-app`](https://github.com/ok2287-nyu/yield-curve/tree/demo-app) branch; see `demo/README.md` there. It runs only
+on a machine with your own rounD copy and your own checkpoints.
+
 ## Layout
 
 ```
