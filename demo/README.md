@@ -76,6 +76,29 @@ python demo/app.py        --cache ../demo_cache --data_dir /path/to/rounD/data  
 A cache built this way has 17,374 validation windows, the reference count; the scene numbers in `scenes.json` are indices into
 that split and are only meaningful for it.
 
+## Static version and Hugging Face Space
+`demo/static_app.py` is the same page without any computation: it shows results pre-rendered by `demo/export_static.py` for
+the 14 curated scenes and the 7 models (leash animations and gains for all; closed-loop drives in log replay for all, and in
+reactive traffic for MAE-ViT and CNN, anchor and v4). It needs no PyTorch, no rounD data and no checkpoints, only
+`gradio`, `numpy`, `pandas` and `pillow`, so it can be hosted where the live app cannot. An animation composed from the stored
+files is byte-identical to the live app's.
+```bash
+python demo/export_static.py --cache ../demo_cache --data_dir /path/to/rounD/data --out ../space_assets   # about 1.5 h on a laptop CPU
+python demo/static_app.py    --assets ../space_assets                                                     # http://127.0.0.1:7860
+python demo/make_space.py    --assets ../space_assets --out ../space                                      # folder to upload
+```
+`make_space.py` refuses to package anything but animations, stored animation rows and small json files, so the data, the cache
+and the weights cannot end up in the Space. To publish (you must be logged in, `huggingface-cli login`, and the Space repo is
+public unless you create it private; every file in a public Space can be downloaded, so take it down after grading):
+```python
+from huggingface_hub import HfApi
+api = HfApi()
+api.create_repo("<user>/yield-curve-demo", repo_type="space", space_sdk="gradio")        # add private=True to restrict it
+api.upload_folder(folder_path="../space", repo_id="<user>/yield-curve-demo", repo_type="space")
+# after grading: api.delete_repo("<user>/yield-curve-demo", repo_type="space")
+```
+The rendered clips are rounD content: the Space README and every page carry the attribution, and sharing is limited to the course.
+
 ## Notes
 * `scenes.json` holds window numbers only, ordered by how clearly the leash shows in all three encoders (lead-car gain at
   2 s, go plan, measured once for the six anchor and v4 models; only 5 of the 14 scenes have a measurable lead car), then by

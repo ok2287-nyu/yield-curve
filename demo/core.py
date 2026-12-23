@@ -25,11 +25,11 @@ from roundabout_wm.controller.cost import CostConfig
 from roundabout_wm.controller.planner import ModelPlanner
 from roundabout_wm.controller.replay import ReplayEnv
 from roundabout_wm.sim import ImaginedDrive, to_rgb
+from gifs import STEPS, banner as _banner, encode_leash, footer as _footer, font as _font, leash_scale  # noqa: F401
+from ui_common import ATTRIBUTION, describe, slug  # noqa: F401  (re-exported for app.py / precompute.py)
 
-ATTRIBUTION = "rounD dataset \u00a9 fka \u00b7 non-commercial, course use only \u00b7 levelxdata.com/round-dataset"
 RENDER_VERSION = "2"        # part of the drive cache key: bump it whenever the drawing changes
 PLANS = (("brake -3 m/s2", -3.0), ("coast 0", 0.0), ("go +1.5 m/s2", 1.5))
-STEPS = 20           # 4 s: the horizon the models are trained for
 
 
 # ---- model registry ----------------------------------------------------------------------------------------------
@@ -68,10 +68,6 @@ class Zoo:
 
     def ckpt_stamp(self, name: str) -> str:
         return str(int(os.path.getmtime(self.entries[name])))
-
-
-def slug(text: str) -> str:
-    return "".join(c if c.isalnum() else "_" for c in text).strip("_")
 
 
 # ---- the leash comparison ----------------------------------------------------------------------------------------
@@ -119,13 +115,6 @@ def lead_gains(rows: list[dict]) -> dict:
     return out
 
 
-def _font(size: int = 12):
-    try:
-        return ImageFont.load_default(size=size)       # a scalable font (Pillow >= 10.1): proper letter spacing
-    except TypeError:
-        return ImageFont.load_default()
-
-
 def _tile(frame, caption: str, scale: int, sub: str = "") -> Image.Image:
     if frame is None:
         body = np.zeros((64 * scale, 64 * scale, 3), np.uint8)
@@ -141,43 +130,26 @@ def _tile(frame, caption: str, scale: int, sub: str = "") -> Image.Image:
     return im
 
 
-def _footer(width: int) -> np.ndarray:
-    """A thin strip carrying the dataset attribution, so a screenshot or a recording of any animation has it too."""
-    im = Image.new("RGB", (width, 18), (30, 30, 30))
-    ImageDraw.Draw(im).text((6, 3), ATTRIBUTION, fill=(190, 190, 190), font=_font(11))
-    return np.asarray(im)
-
-
-def _banner(text: str, width: int) -> np.ndarray:
-    im = Image.new("RGB", (width, 20), (44, 44, 62))
-    ImageDraw.Draw(im).text((6, 3), text, fill=(255, 255, 255), font=_font(13))
-    return np.asarray(im)
+def leash_row_frames(name: str, res: dict, scale: int) -> np.ndarray:
+    """One model's row of the comparison: a banner, then the real log and each plan. (T, H, W, 3) uint8; the 10 real
+    warm-up frames come first, then the 20 imagined ones."""
+    n_warm = len(res["warm"])
+    frames = []
+    for t in range(n_warm + STEPS):
+        k = t - n_warm
+        sub = "real warm-up" if k < 0 else f"+{(k + 1) * 0.2:.1f} s"
+        tiles = [_tile(res["warm"][t] if k < 0 else res["truth"][k], "real log", scale, sub)]
+        for label, _ in PLANS:
+            fr = res["warm"][t] if k < 0 else res["plans"][label]["frames"][k]
+            tiles.append(_tile(fr, label, scale, sub))
+        strip = np.concatenate([np.asarray(x) for x in tiles], 1)
+        frames.append(np.concatenate([_banner(name, strip.shape[1]), strip], 0))
+    return np.stack(frames)
 
 
 def leash_gif(results: list[tuple[str, dict]], scale: int | None = None) -> bytes:
-    """Rows = models (one banner each); columns = the real log, then each plan. 10 real warm-up frames, then 20 imagined
-    ones. Four or more models use smaller tiles so the picture stays on one screen."""
-    scale = scale or (3 if len(results) <= 3 else 2)
-    n_warm = len(results[0][1]["warm"])
-    frames = []
-    for t in range(n_warm + STEPS):
-        rows = []
-        for name, res in results:
-            k = t - n_warm
-            sub = "real warm-up" if k < 0 else f"+{(k + 1) * 0.2:.1f} s"
-            tiles = [_tile(res["warm"][t] if k < 0 else res["truth"][k], "real log", scale, sub)]
-            for label, _ in PLANS:
-                fr = res["warm"][t] if k < 0 else res["plans"][label]["frames"][k]
-                tiles.append(_tile(fr, label, scale, sub))
-            strip = np.concatenate([np.asarray(x) for x in tiles], 1)
-            rows.append(np.concatenate([_banner(name, strip.shape[1]), strip], 0))
-        body = np.concatenate(rows, 0)
-        frames.append(Image.fromarray(np.concatenate([body, _footer(body.shape[1])], 0)))
-    dur = [200] * len(frames)
-    dur[0], dur[n_warm - 1], dur[-1] = 600, 500, 1500
-    buf = io.BytesIO()
-    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=dur, loop=0)
-    return buf.getvalue()
+    scale = scale or leash_scale(len(results))
+    return encode_leash([leash_row_frames(name, res, scale) for name, res in results])
 
 
 # ---- closed-loop drive -------------------------------------------------------------------------------------------
@@ -237,16 +209,3 @@ def drive(zoo: Zoo, name: str, window: int, referee: str, out_dir: str, progress
     with open(stem + ".json", "w") as f:
         json.dump(keep, f)
     return stem + ".gif", keep
-
-
-def describe(m: dict) -> str:
-    hits = [c for c in ("front", "side", "rear") if m.get(f"col_{c}")]
-    if hits:
-        first = min((m[f"t_{c}"] for c in hits if m.get(f"t_{c}") is not None), default=None)
-        crash = f"**collision: {'/'.join(hits)}**" + (f" at {first:.1f} s" if first is not None else "")
-    else:
-        crash = "**no collision**"
-    prog = f"{m['progress']:.2f}" if m.get("progress") is not None else "n/a"
-    gap = f"{m['min_gap']:.1f} m" if m.get("min_gap") is not None else "n/a"
-    return (f"{crash} | episode ended: {m.get('reason')} after {m.get('steps')} steps | "
-            f"progress vs the human: {prog} | minimum gap: {gap}")
