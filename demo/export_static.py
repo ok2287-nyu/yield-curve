@@ -1,5 +1,5 @@
 """Pre-render everything the live app can show for the curated scenes, so it can be served without the rounD data, the
-cache or any model (see demo/static_app.py and demo/make_space.py).
+cache or any model (see demo/static_app.py and demo/build_static_site.py).
 
     python demo/export_static.py --cache ../demo_cache --data_dir ../round-dataset-v1.1/data --out ../space_assets
 
