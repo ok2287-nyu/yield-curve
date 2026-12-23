@@ -79,6 +79,21 @@ v4 is sharper but has slightly higher MSE and less mass at every horizon. These 
 files; `docs/vit_mae_results.md` quotes anchor 2 s mass 0.81 and 4 s MSE 0.0150, which differ in the last digit (the
 same script on the same checkpoint, a different sample).
 
+## Imagination ladder (`ladder.py`, 500 windows, 220 with a lead road user, `roll_prior`)
+
+Imagined rollout from the prior, scored against the truth (kept / lost / sharp / invented; "lead" = lead road user kept):
+
+| | 1 s | 2 s | 4 s |
+|---|---|---|---|
+| anchor | 0.97 / 0.02 / 0.78 / 0.03, lead 0.96 | 0.85 / 0.10 / 0.60 / 0.09, lead 0.85 | 0.38 / 0.52 / 0.50 / 0.17, lead 0.33 |
+| v4 | 0.93 / 0.02 / 0.88 / 0.02, lead 0.94 | 0.80 / 0.09 / 0.81 / 0.04, lead 0.81 | 0.41 / 0.40 / 0.73 / 0.10, lead 0.34 |
+
+The posterior rollout (`roll_post`) keeps about 1.0 at all horizons for both (sharp 0.83 to 0.84 at 4 s). v4 is
+sharper and invents less, keeps about the same share of cars at 2 s (slightly fewer), and loses somewhat fewer at 4 s
+(0.40 vs 0.52). Both still lose most cars by 4 s (kept 0.38 / 0.41; CNN `ab_anchor` kept 0.69). The anchor row differs
+in the last digit from `docs/vit_mae_results.md` (kept 0.39, lost 0.49, sharp 0.52 at 4 s): same script and
+checkpoint, a different sample.
+
 ## Which stopped road users start (`yield_starts.py`, 3000 windows, 2 s horizon)
 
 795 stopped road users: 297 start within 2 s, 201 start later, 297 stay.
@@ -103,4 +118,4 @@ Both models imagine stayers driving off in most samples; the separation between 
   with them is against numbers quoted from other documents.
 - No benefit from MAE pretraining was seen, but there is no controlled comparison (same windows, several seeds)
   against a scratch ViT, so this is not a measured effect.
-- Imagination at 4 s fades more than the CNN (anchor: kept 0.39 vs 0.69 for `ab_anchor`).
+- Imagination at 4 s fades more than the CNN (kept 0.38 anchor, 0.41 v4, vs 0.69 for `ab_anchor`).
