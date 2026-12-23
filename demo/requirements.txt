@@ -8,3 +8,6 @@ pillow==13.0.0
 matplotlib==3.11.2
 imageio==2.39.0
 gradio==6.34.0
+
+# Additional dependency for build_static_site.py (version not pinned in the original demo environment).
+cryptography
