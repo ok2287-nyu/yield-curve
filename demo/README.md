@@ -76,6 +76,33 @@ python demo/app.py        --cache ../demo_cache --data_dir /path/to/rounD/data  
 A cache built this way has 17,374 validation windows, the reference count; the scene numbers in `scenes.json` are indices into
 that split and are only meaningful for it.
 
+## Pre-rendered version and a shareable page
+`demo/export_static.py` pre-renders everything the live app can show for the 14 curated scenes and the 7 models (leash
+animations and gains for all; closed-loop drives in log replay for all, and in reactive traffic for MAE-ViT and CNN, anchor
+and v4). Two things are built from that folder, and neither needs PyTorch, the rounD data or any checkpoint:
+* `demo/static_app.py`: the same Gradio page reading the pre-rendered files (`python demo/static_app.py --assets ../space_assets`).
+  An animation composed from the stored files is byte-identical to the live app's.
+* `demo/build_static_site.py`: a plain HTML and JavaScript page (`demo/static_site/`) that can be hosted anywhere for free. With
+  `--password_file` the animations are stored encrypted (AES-GCM, key from the password with PBKDF2) and decrypted in the
+  visitor's browser, so a password really protects the files even though the host serves them publicly. That is what a static
+  host needs: a password check in JavaScript alone would not stop anyone from opening the files directly.
+```bash
+python demo/export_static.py     --cache ../demo_cache --data_dir /path/to/rounD/data --out ../space_assets   # about 1.5 h on a laptop CPU
+python demo/build_static_site.py --assets ../space_assets --out ../site --password_file ../demo_password.txt
+python -m http.server 8090 --directory ../site                                                                # try it locally
+```
+A free Hugging Face Space can host the folder as a *static* Space (`sdk: static`, the build writes the README with that header):
+```python
+from huggingface_hub import HfApi                # needs `hf auth login` first
+api = HfApi()
+api.create_repo("<user>/yield-curve-demo", repo_type="space", space_sdk="static")
+api.upload_folder(folder_path="../site", repo_id="<user>/yield-curve-demo", repo_type="space")
+# after grading: api.delete_repo("<user>/yield-curve-demo", repo_type="space")
+```
+(Gradio Spaces need a paid plan on Hugging Face's free tier, which is why the shareable version is a static page.) The rendered
+clips are rounD content: the page and every animation carry the attribution, access is by password, and sharing is limited to
+the course.
+
 ## Notes
 * `scenes.json` holds window numbers only, ordered by how clearly the leash shows in all three encoders (lead-car gain at
   2 s, go plan, measured once for the six anchor and v4 models; only 5 of the 14 scenes have a measurable lead car), then by

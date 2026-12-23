@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yield Curve demo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <h2>Yield Curve: does a world model learn how other drivers react to the ego car?</h2>
+
+  <section id="gate">
+    <p>A learned world model of roundabout traffic, shown on validation scenes of the rounD recordings. The animations on this
+    page are encrypted; enter the password you were given to view them. Decryption happens in your browser.</p>
+    <form id="gateform" autocomplete="off">
+      <input id="pw" type="password" placeholder="Password" aria-label="Password" autofocus>
+      <button id="unlock" type="submit">Unlock</button>
+      <span id="gatemsg" class="msg"></span>
+    </form>
+  </section>
+
+  <main id="app" hidden>
+    <p>A learned world model of roundabout traffic (64x64 ego-centred bird's-eye frames, 0.2 s steps). Given the same real 2 s
+    of context, it imagines what the other road users do for 4 s under different ego actions.
+    <b>The leash:</b> the <i>anchor</i> model lets the car ahead move together with the ego, so braking or accelerating hardly
+    changes the gap. The <i>v4</i> recipe (counterfactual invariance) fixes most of it.
+    <i>This page shows results pre-rendered with the project's demo code for 14 validation scenes and 7 models; the live app
+    (<code>demo/</code> in the repository) can run any scene.</i> Everything shown is rendered from the rounD recordings.</p>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="leash">The leash</button>
+      <button class="tab" data-tab="drive">Closed-loop drive</button>
+      <button class="tab" data-tab="about">About</button>
+    </nav>
+
+    <section id="tab-leash" class="panel">
+      <label>Scene (validation window)<select id="scene1"></select></label>
+      <fieldset><legend>Models</legend><div id="models1" class="checks"></div></fieldset>
+      <div id="legend1"></div>
+      <button id="go1" class="primary">Compare brake, coast and go</button>
+      <div id="status1" class="status"></div>
+      <div id="view1" class="view"><canvas id="canvas"></canvas></div>
+      <p><b>Lead-car action gain for this scene</b> (the report's diagnostic, same code): how far the model moves the car ahead
+      relative to how far it really moves between plans. 1 = correct, 0 = the car moves with the ego, negative = it moves the
+      wrong way.</p>
+      <div id="table1"></div>
+      <p id="foot1" class="note"></p>
+    </section>
+
+    <section id="tab-drive" class="panel" hidden>
+      <div class="row">
+        <label class="grow">Scene (validation window)<select id="scene2"></select></label>
+        <fieldset><legend>Other road users</legend>
+          <label class="inline"><input type="radio" name="ref" value="replay" checked> replay</label>
+          <label class="inline"><input type="radio" name="ref" value="reactive"> reactive</label>
+        </fieldset>
+      </div>
+      <fieldset><legend>Planner's world model</legend><div id="models2" class="checks"></div></fieldset>
+      <div id="legend2"></div>
+      <button id="go2" class="primary">Show the 6 s drive</button>
+      <div id="status2" class="status"></div>
+      <p id="info2"></p>
+      <div id="view2" class="view"><img id="driveimg" alt=""></div>
+    </section>
+
+    <section id="tab-about" class="panel" hidden>
+      <h3>How to read this demo</h3>
+      <ul>
+        <li><b>The leash tab</b> shows three ego plans imagined from the same moment and the report's action-gain diagnostic for
+        the lead car of this one scene: <b>1 = correct, 0 = the car moves with the ego, negative = it moves the wrong way.</b>
+        A single scene is noisy (the benchmark is a median over many cases; lead gain under "go" at 2 s: MAE-ViT 0.35 for the
+        anchor, 0.75 for v4), and the gain is undefined when there is no measurable lead car.</li>
+        <li><b>The drive tab</b> shows the model-predictive controller (6 acceleration plans, replanned every 0.2 s) driving 6 s
+        among the logged road users. <i>Log replay</i>: others follow their recordings. <i>Reactive</i>: others brake for the
+        ego. Report numbers over 300 validation windows: front collisions of the MAE-ViT planner 37 (anchor) to 10 (v4).</li>
+        <li>Scene labels refer to <b>front</b> collisions in log replay. v4 trades them for other behaviour: it often brakes hard
+        and is rear-ended or makes little progress, and a few scenes have a front collision with v4 too. One scene is not
+        evidence; the statistics are in the report.</li>
+        <li>Known limits: cars fade after about 3 s of imagination; cut-ins at roundabout entries are not fixed by v4.</li>
+        <li><b>What is different here:</b> nothing is computed on this page. The animations, gain numbers and drive videos were
+        rendered once from the trained models, so only the listed scenes and models are available (reactive traffic: only for
+        the four models that offer it in the drive tab).</li>
+      </ul>
+    </section>
+  </main>
+
+  <div id="attribution"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

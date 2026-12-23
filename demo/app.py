@@ -11,16 +11,16 @@ import argparse
 import base64
 import json
 import os
-import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import gradio as gr
-import pandas as pd
 
 import core
+from ui_common import (ATTRIBUTION_HTML, LEGEND_MODELS, LEGEND_PICTURE, describe, gain_table, gif_html, load_scenes,
+                       model_order, parse_window)
 
 INTRO = """## Yield Curve: does a world model learn how other drivers react to the ego car?
 A learned world model of roundabout traffic (64x64 ego-centred bird's-eye frames, 0.2 s steps). Given the same real
@@ -28,42 +28,6 @@ A learned world model of roundabout traffic (64x64 ego-centred bird's-eye frames
 **The leash:** the *anchor* model lets the car ahead move together with the ego, so braking or accelerating hardly
 changes the gap. The *v4* recipe (counterfactual invariance) fixes most of it.
 Everything shown is rendered from the rounD recordings (validation recordings 18-20) and must stay on this machine."""
-
-def _chip(color: str) -> str:
-    return (f'<span style="display:inline-block;width:11px;height:11px;border-radius:2px;background:{color};'
-            f'margin-right:5px;vertical-align:-1px"></span>')
-
-
-_COL = "flex:1 1 230px;min-width:200px"
-LEGEND_MODELS = (
-    '<div style="display:flex;flex-wrap:wrap;gap:8px 28px;font-size:13px;line-height:1.55;margin:2px 0 6px">'
-    f'<div style="{_COL}"><b>Training recipe</b><br>'
-    "<b>anchor</b>: trained normally; shows the leash<br>"
-    "<b>v4</b>: final recipe; the car ahead keeps its place in the world when the ego acts differently<br>"
-    "<b>E1-mu-B</b>: CNN v4 plus a long-horizon prior fix</div>"
-    f'<div style="{_COL}"><b>Encoder</b><br>'
-    "<b>MAE-ViT</b>: ViT pretrained by masked autoencoding<br>"
-    "<b>ViT</b>: the same ViT, from scratch<br>"
-    "<b>CNN</b>: convolutional encoder</div>"
-    "</div>")
-LEGEND_PICTURE = (
-    '<div style="display:flex;flex-wrap:wrap;gap:8px 28px;font-size:13px;line-height:1.55;margin:0 0 8px">'
-    f'<div style="{_COL}"><b>Picture</b><br>' + _chip("#8b1a1a") + "road &nbsp; " + _chip("#39e639")
-    + "other road users &nbsp; " + _chip("#4b1fff") + "the ego car<br>"
-    "<i>real log</i> shows the road users as they really were; the other columns show what the model imagines</div>"
-    f'<div style="{_COL}"><b>Ego plans</b> (along the logged route)<br>'
-    "brake: -3 m/s2 &nbsp; coast: 0 &nbsp; go: +1.5 m/s2</div>"
-    "</div>")
-
-ATTRIBUTION_HTML = (
-    '<div style="margin-top:18px;padding-top:10px;border-top:1px solid rgba(128,128,128,.35);font-size:12px;'
-    'line-height:1.5;opacity:.8">'
-    "<b>rounD dataset \u00a9 fka.</b> Every image in this demo is rendered from the rounD recordings, used under the "
-    "rounD licence for non-commercial research and teaching. Shown here for use within the course only; please do not "
-    "redistribute. Krajewski, Moers, Bock, Vater and Eckstein, <i>The rounD Dataset: A Drone Dataset of Road User "
-    "Trajectories at Roundabouts in Germany</i>, IEEE ITSC 2020. "
-    '<a href="https://www.levelxdata.com/round-dataset" target="_blank" rel="noopener">levelxdata.com/round-dataset</a>'
-    "</div>")
 
 ABOUT = """### How to read this demo
 * **The leash tab** imagines three ego plans from the same moment and reports the report's action-gain diagnostic for
@@ -79,28 +43,9 @@ ABOUT = """### How to read this demo
 * Known limits: cars fade after about 3 s of imagination; cut-ins at roundabout entries are not fixed by v4."""
 
 
-def parse_window(text: str) -> int:
-    m = re.match(r"\s*(\d+)", str(text))
-    if not m:
-        raise gr.Error("Pick a scene from the list or type a window number (0 to 17373).")
-    return int(m.group(1))
-
-
-def gif_html(data: bytes) -> str:
-    b64 = base64.b64encode(data).decode()
-    return (f'<img src="data:image/gif;base64,{b64}" '
-            f'style="display:block;margin:0 auto;max-width:100%;height:auto;image-rendering:pixelated"/>')
-
-
 def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
-    with open(os.path.join(HERE, "scenes.json")) as f:
-        scenes = [s["label"] for s in json.load(f)["scenes"]]
-    def order(n: str):                                   # all v4 models, then E1-mu-B, then all anchors; each by encoder
-        enc = {"MAE-ViT": 0, "CNN": 1, "ViT": 2}.get(n.rsplit(" ", 1)[0], 3)
-        kind = {"v4": 0, "anchor": 2}.get(n.rsplit(" ", 1)[-1], 1)
-        return kind, enc
-
-    names = sorted(zoo.names, key=order)
+    scenes = load_scenes()
+    names = sorted(zoo.names, key=model_order)
     defaults = [n for n in ("MAE-ViT v4", "CNN v4", "MAE-ViT anchor", "CNN anchor") if n in names] or names[:2]
 
     def run_leash(scene, chosen, seed, progress=gr.Progress()):
@@ -108,27 +53,17 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
         if not chosen:
             raise gr.Error("Select at least one model.")
         results = []
-        for i, n in enumerate(sorted(chosen, key=order)):
+        for i, n in enumerate(sorted(chosen, key=model_order)):
             progress((i + 0.2) / len(chosen), desc=f"imagining with {n}")
             results.append((n, core.leash_rollouts(zoo.sim(n), w, int(seed))))
         gains = {}
         for i, (n, r) in enumerate(results):
             progress((i + 0.7) / len(results), desc=f"action gain for {n}")
             gains[n] = core.lead_gains(core.scene_gain(zoo, n, w))
-        shown = [(plan, label) for plan, label in (("brake", "brake"), ("go", "go"))
-                 if any((plan, 2) in g for g in gains.values())]
         view_html = gif_html(core.leash_gif(results))
-        if not shown:
-            return (view_html, gr.update(visible=False), "",
-                    "*The lead-car gain cannot be measured in this scene (no lead car in the lane, or it is out of view "
-                    "or has faded). Compare the pictures instead, or pick scene 2582 or 7056.*")
-        df = pd.DataFrame([[n] + [f"{g[(p, 2)]:+.2f}" if (p, 2) in g else "n/a" for p, _ in shown]
-                           for n, g in gains.items()], columns=["Model"] + [f"Lead-car gain, {l}, 2 s" for _, l in shown])
-        missing = [l for l in ("brake", "go") if l not in [x for _, x in shown]]
-        foot = ("*Not shown for " + " and ".join(missing) + ": not measurable in this scene. The gain compares the "
-                "plan with the human's own plan, so it is undefined when the ego moves almost the same under both "
-                "(for example the human is already stopped), or when the lead car is out of view or has faded.*"
-                if missing else "")
+        df, foot = gain_table(gains)
+        if df is None:
+            return view_html, gr.update(visible=False), "", foot
         return view_html, gr.update(value=df, visible=True), "", foot
 
     def run_drive(scene, name, referee, progress=gr.Progress()):
@@ -137,7 +72,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
             raise gr.Error("Select a model.")
         path, m = core.drive(zoo, name, w, referee, out_dir, progress)
         with open(path, "rb") as f:
-            return gif_html(f.read()), core.describe(m)
+            return gif_html(f.read()), describe(m)
 
     with gr.Blocks(title="Yield Curve demo", analytics_enabled=False) as demo:
         gr.Markdown(INTRO)
