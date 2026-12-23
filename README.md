@@ -43,13 +43,13 @@ another car between the two imagined futures with how far it really moves relati
   to follow their **true recorded future** (counterfactual invariance against the truth, plus abduction of
   the latent). Softer versions, which only asked imagined futures to agree with each other, were gamed.
 
-Closed-loop planner front-collision counts (CNN and scratch ViT on test; MAE-ViT on validation):
+Closed-loop planner front-collision counts. These rows use different splits and window subsets, so they are not a matched comparison of encoder performance:
 
 | Encoder | Baseline | v4 | Split |
 | --- | --- | --- | --- |
-| CNN | 31 | **8** | test |
+| CNN | 31 | **8** | test replay, 219 traffic windows (300 total) |
 | ViT (from scratch) | 30 | **6** | test replay, 300 windows; seed-0 policy labels; counts checked against CSV; run provenance incomplete |
-| MAE-pretrained ViT | 37 | **10** | validation, replay, paired exact McNemar p = 4.6e-7 |
+| MAE-pretrained ViT | 37 | **10** | validation replay, 300 windows (235 with traffic); paired exact McNemar p = 4.6e-7 |
 
 Scratch ViT test reactive replay yields 31 to 4 front collisions over 300 windows in the same seed-0-labeled policies. These CSVs do not establish a second training seed; the exact evaluation command, checkpoint files, and code revision remain unverified.
 
@@ -68,12 +68,12 @@ The matched validation evaluations show a large collision reduction within each 
 - **Negative results:** we did not observe a clear MAE pretraining benefit (not a controlled comparison); training on the model's own rollouts gave the best
   forecasts and the worst leash.
 
-The full write-up is in the [course report (PDF)](report/Yield_Curve_Report.pdf), with [LaTeX source](report/Yield_Curve_Report.tex) and a [detailed results supplement](report/results_supplement.md). The report distinguishes validation from test results and documents protocols and limitations.
+The full write-up is in the [course report (PDF)](report/Yield_Curve_Report.pdf), with [LaTeX source](report/Yield_Curve_Report.tex) a [detailed results supplement](report/results_supplement.md), and [scratch-ViT results](docs/scratch_vit_results.md). The report distinguishes validation from test results and documents protocols and limitations.
 
 ## Running it
 
 ```bash
-pip install numpy pandas opencv-python-headless matplotlib imageio torch
+pip install numpy pandas opencv-python-headless matplotlib imageio torch pytest
 python -m pytest tests
 python scripts/build_cache.py --data_dir $DATA --out_dir $SCRATCH/round_cache   # needs your own rounD access
 python scripts/train_wm.py ...        # two stages, see docs/training_protocol.md
@@ -82,13 +82,12 @@ python scripts/action_gain.py ...     # the leash measurement
 python scripts/yield_line_eval.py ... # entries, gaps, cut-ins at the yield line
 ```
 
-`scripts/hpc/` holds the Slurm jobs that produced every number above (NYU HPC, A100).
+`scripts/hpc/` contains Slurm scripts for many experiments. See the results documents for run settings and known provenance gaps.
 Setup details, conventions and the team workflow: [`docs/team_setup.md`](docs/team_setup.md).
 
-**Branches.** `main` holds the code, the report (`report/`) and the numbers-only results (`docs/*_results.md`,
-`report/results_supplement.md`). The local Gradio demo (the leash side by side, and closed-loop drives) is on the
-[`demo-app`](https://github.com/ok2287-nyu/yield-curve/tree/demo-app) branch; see `demo/README.md` there. It runs only
-on a machine with your own rounD copy and your own checkpoints.
+**Where things are.** Everything is on `main`: the code, the report (`report/`), the numbers-only results
+(`docs/*_results.md`, `report/results_supplement.md`) and the local Gradio demo ([`demo/README.md`](demo/README.md)),
+which needs your own rounD copy and the checkpoints.
 
 ## Layout
 
@@ -101,8 +100,7 @@ docs/            decisions, training protocol, experiment notes
 
 ## Data licence
 
-rounD is licensed for non-commercial research and **may not be redistributed**. This repository contains
-code only: no recordings, caches, renders, videos or checkpoints. Request your own access from
+rounD is licensed for non-commercial research and **may not be redistributed**. This repository includes a small rounD-derived illustration in the report; it does not contain the underlying recordings, caches, videos or checkpoints. Confirm the dataset terms for any use or redistribution of derived material. Request your own access from
 [levelXdata](https://levelxdata.com/round-dataset/) to run it.
 
 ## References

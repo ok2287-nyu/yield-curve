@@ -22,3 +22,7 @@ __pycache__/
 venv/
 .ipynb_checkpoints/
 .pytest_cache/
+
+# local demo: model list with machine paths, rendered outputs
+demo/models.json
+demo_out/
