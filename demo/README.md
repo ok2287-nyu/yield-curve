@@ -76,41 +76,32 @@ python demo/app.py        --cache ../demo_cache --data_dir /path/to/rounD/data  
 A cache built this way has 17,374 validation windows, the reference count; the scene numbers in `scenes.json` are indices into
 that split and are only meaningful for it.
 
-## Static version and Hugging Face Space
-`demo/static_app.py` is the same page without any computation: it shows results pre-rendered by `demo/export_static.py` for
-the 14 curated scenes and the 7 models (leash animations and gains for all; closed-loop drives in log replay for all, and in
-reactive traffic for MAE-ViT and CNN, anchor and v4). It needs no PyTorch, no rounD data and no checkpoints, only
-`gradio`, `numpy`, `pandas` and `pillow`, so it can be hosted where the live app cannot. An animation composed from the stored
-files is byte-identical to the live app's.
+## Pre-rendered version and a shareable page
+`demo/export_static.py` pre-renders everything the live app can show for the 14 curated scenes and the 7 models (leash
+animations and gains for all; closed-loop drives in log replay for all, and in reactive traffic for MAE-ViT and CNN, anchor
+and v4). Two things are built from that folder, and neither needs PyTorch, the rounD data or any checkpoint:
+* `demo/static_app.py`: the same Gradio page reading the pre-rendered files (`python demo/static_app.py --assets ../space_assets`).
+  An animation composed from the stored files is byte-identical to the live app's.
+* `demo/build_static_site.py`: a plain HTML and JavaScript page (`demo/static_site/`) that can be hosted anywhere for free. With
+  `--password_file` the animations are stored encrypted (AES-GCM, key from the password with PBKDF2) and decrypted in the
+  visitor's browser, so a password really protects the files even though the host serves them publicly. That is what a static
+  host needs: a password check in JavaScript alone would not stop anyone from opening the files directly.
 ```bash
-python demo/export_static.py --cache ../demo_cache --data_dir /path/to/rounD/data --out ../space_assets   # about 1.5 h on a laptop CPU
-python demo/static_app.py    --assets ../space_assets                                                     # http://127.0.0.1:7860
-python demo/make_space.py    --assets ../space_assets --out ../space                                      # folder to upload
+python demo/export_static.py     --cache ../demo_cache --data_dir /path/to/rounD/data --out ../space_assets   # about 1.5 h on a laptop CPU
+python demo/build_static_site.py --assets ../space_assets --out ../site --password_file ../demo_password.txt
+python -m http.server 8090 --directory ../site                                                                # try it locally
 ```
-`make_space.py` refuses to package anything but animations, stored animation rows and small json files, so the data, the cache
-and the weights cannot end up in the Space. A private Space cannot be opened by someone without a Hugging Face account, so to
-give a reader just a link and a password the clips are kept in a **private dataset repo** and the Space is **code only**:
-the Space downloads the clips at start-up with a read-only token and puts the whole page behind a login (`DEMO_USER`, default
-`professor`, and `DEMO_PASSWORD`; on a Space it refuses to start without the password).
-```bash
-python demo/make_space.py --assets ../space_assets --out ../space --split     # ../space/space (code), ../space/dataset (clips)
-```
+A free Hugging Face Space can host the folder as a *static* Space (`sdk: static`, the build writes the README with that header):
 ```python
-from huggingface_hub import HfApi
-api = HfApi()                                    # needs `hf auth login` first
-data, space = "<user>/yield-curve-demo-assets", "<user>/yield-curve-demo"
-api.create_repo(data, repo_type="dataset", private=True)
-api.upload_folder(folder_path="../space/dataset", repo_id=data, repo_type="dataset")
-api.create_repo(space, repo_type="space", space_sdk="gradio")                       # public, but it holds code only
-api.add_space_variable(space, "DEMO_ASSETS_REPO", data)
-api.add_space_secret(space, "DEMO_PASSWORD", "<password>")
-# HF_TOKEN: create a fine-grained token with READ access to the dataset repo only (huggingface.co/settings/tokens) and add it
-# as a Space secret named HF_TOKEN in the Space settings. Then upload the code (this starts the build):
-api.upload_folder(folder_path="../space/space", repo_id=space, repo_type="space")
-# after grading: api.delete_repo(space, repo_type="space"); api.delete_repo(data, repo_type="dataset")
+from huggingface_hub import HfApi                # needs `hf auth login` first
+api = HfApi()
+api.create_repo("<user>/yield-curve-demo", repo_type="space", space_sdk="static")
+api.upload_folder(folder_path="../site", repo_id="<user>/yield-curve-demo", repo_type="space")
+# after grading: api.delete_repo("<user>/yield-curve-demo", repo_type="space")
 ```
-The rendered clips are rounD content: the pages and every animation carry the attribution, access is by password, and sharing is
-limited to the course. Without `--split` the clips are bundled into the Space itself (then they are as public as the Space).
+(Gradio Spaces need a paid plan on Hugging Face's free tier, which is why the shareable version is a static page.) The rendered
+clips are rounD content: the page and every animation carry the attribution, access is by password, and sharing is limited to
+the course.
 
 ## Notes
 * `scenes.json` holds window numbers only, ordered by how clearly the leash shows in all three encoders (lead-car gain at

@@ -5,7 +5,7 @@ curated scenes. No torch, no data: just Gradio, numpy, pandas and Pillow.
 
     python demo/static_app.py --assets ../space_assets          # http://127.0.0.1:7860
 
-demo/make_space.py assembles the folder to upload to a Space (this file becomes its app.py).
+For a page that can be hosted for free, see demo/build_static_site.py (plain HTML and JavaScript).
 Every image is rendered from rounD (see the attribution on the page): course use only, no redistribution.
 """
 from __future__ import annotations
@@ -51,27 +51,6 @@ ABOUT = """### How to read this demo
 * **What is different here:** nothing is computed on this page. The animations, gain numbers and drive videos were
   rendered once from the trained models, so only the listed scenes and models are available (reactive traffic: only for
   the four models marked in the drive tab)."""
-
-
-def resolve_assets(assets: str) -> str:
-    """The folder written by export_static.py: given directly, or downloaded from a private Hugging Face dataset repo
-    (DEMO_ASSETS_REPO, read with the HF_TOKEN secret) when the Space ships the code only."""
-    if os.path.exists(os.path.join(assets, "manifest.json")):
-        return assets
-    repo = os.environ.get("DEMO_ASSETS_REPO")
-    if not repo:
-        raise SystemExit(f"no pre-rendered assets in {assets}: run demo/export_static.py, or set DEMO_ASSETS_REPO")
-    from huggingface_hub import snapshot_download
-    return snapshot_download(repo_id=repo, repo_type="dataset", token=os.environ.get("HF_TOKEN"))
-
-
-def credentials():
-    """(user, password) for the login page, from DEMO_USER / DEMO_PASSWORD. On a Space the password is mandatory: the app
-    refuses to start without it, so the rendered clips can never be served openly by mistake."""
-    pw = os.environ.get("DEMO_PASSWORD")
-    if os.environ.get("SPACE_ID") and not pw:
-        raise SystemExit("DEMO_PASSWORD is not set: set it as a Space secret before starting")
-    return (os.environ.get("DEMO_USER", "professor"), pw) if pw else None
 
 
 def build(assets: str) -> gr.Blocks:
@@ -153,12 +132,7 @@ def main():
     p.add_argument("--assets", default=ASSETS, help="folder written by demo/export_static.py")
     p.add_argument("--port", type=int, default=7860)
     a = p.parse_args()
-    auth = credentials()
-    demo = build(resolve_assets(a.assets))
-    if os.environ.get("SPACE_ID"):                      # on a Hugging Face Space: its own host and port settings
-        demo.launch(auth=auth)
-    else:
-        demo.launch(server_name="127.0.0.1", server_port=a.port, share=False, auth=auth)
+    build(a.assets).launch(server_name="127.0.0.1", server_port=a.port, share=False)
 
 
 if __name__ == "__main__":
