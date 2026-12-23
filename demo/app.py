@@ -28,6 +28,13 @@ A learned world model of roundabout traffic (64x64 ego-centred bird's-eye frames
 changes the gap. The *v4* recipe (counterfactual invariance) fixes most of it.
 Everything shown is rendered from the rounD recordings (validation recordings 18-20) and must stay on this machine."""
 
+LEGEND = """**Models.** *v4* = the final recipe (counterfactual invariance: the car ahead keeps its place in the world when the
+ego acts differently). *anchor* = the same model without that fix; it shows the leash. *E1-mu-B* = the CNN v4 with its prior
+mean distilled from an oracle latent, which keeps cars longer at 4 s. Encoders: **MAE-ViT** = a ViT initialised by
+masked-autoencoder pretraining; **ViT** = the same ViT from scratch; **CNN** = the convolutional encoder.
+**Picture.** Red = road, green = other road users (as predicted; in *real log* as they really were), blue = the ego car.
+Plans: *brake* -3 m/s2, *coast* 0, *go* +1.5 m/s2, all along the logged route."""
+
 ABOUT = """### How to read this demo
 * **The leash tab** imagines three ego plans from the same moment and reports the report's action-gain diagnostic for
   the lead car of this one scene: **1 = correct, 0 = the car moves with the ego, negative = it moves the wrong way.**
@@ -59,7 +66,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
     with open(os.path.join(HERE, "scenes.json")) as f:
         scenes = [s["label"] for s in json.load(f)["scenes"]]
     names = sorted(zoo.names, key=lambda n: "v4" not in n)             # the final recipe (v4) first in every list
-    defaults = [n for n in names if n.startswith("MAE-ViT")] or names[:2]
+    defaults = [n for n in ("MAE-ViT v4", "CNN v4") if n in names] or names[:2]      # the final recipe of each encoder
 
     def run_leash(scene, chosen, seed, progress=gr.Progress()):
         w = parse_window(scene)
@@ -96,6 +103,7 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
                                     scale=3)
                 seed = gr.Number(0, precision=0, label="Sample seed", scale=1)
             chosen = gr.CheckboxGroup(names, value=defaults, label="Models (two or three fit on screen)")
+            gr.Markdown(LEGEND)
             go = gr.Button("Imagine the three plans", variant="primary")
             status = gr.Markdown(min_height=56)        # the progress bar lives here, above the animation
             view = gr.HTML()
@@ -110,8 +118,9 @@ def build(zoo: core.Zoo, out_dir: str) -> gr.Blocks:
         with gr.Tab("Closed-loop drive"):
             with gr.Row():
                 scene2 = gr.Dropdown(scenes, value=scenes[0], allow_custom_value=True, label="Scene (validation window)")
-                model2 = gr.Radio(names, value=(defaults[0] if defaults else None), label="Planner's world model")
+                model2 = gr.Radio(names, value=("MAE-ViT v4" if "MAE-ViT v4" in names else names[0]), label="Planner's world model")
                 ref = gr.Radio(["replay", "reactive"], value="replay", label="Other road users")
+            gr.Markdown(LEGEND.split("**Picture.**")[0])
             go2 = gr.Button("Drive 6 s (about 30 s the first time, instant after)", variant="primary")
             info = gr.Markdown(min_height=56)           # progress bar, then the outcome, above the video
             view2 = gr.HTML()
